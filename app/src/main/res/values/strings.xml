@@ -1,0 +1,38 @@
+<resources>
+    <string name="app_name">CardPay</string>
+    <string name="app_tagline">All Credit Cards in One Place</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_cards">My Cards</string>
+    <string name="nav_payments">Payments</string>
+    <string name="nav_reports">Reports</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Dashboard -->
+    <string name="summary_total_bills">Total Bills</string>
+    <string name="summary_total_paid">Total Paid</string>
+    <string name="summary_total_pending">Pending</string>
+    <string name="summary_upcoming_due">Upcoming Due</string>
+    <string name="action_pay_now">PAY NOW</string>
+    <string name="action_view_details">VIEW DETAILS</string>
+    <string name="action_add_card">Add Credit Card</string>
+    <string name="action_add_payment">Add Payment</string>
+    <string name="action_add_statement">Add Monthly Statement</string>
+
+    <!-- Pay Now Flow -->
+    <string name="pay_now_title">Pay Credit Card Bill</string>
+    <string name="pay_now_select_app">Select Payment App</string>
+    <string name="pay_now_confirm_title">Did you complete the payment?</string>
+    <string name="pay_now_confirm_subtitle">CardPay never marks a bill paid automatically. Please confirm the outcome from your payment app.</string>
+    <string name="pay_now_btn_success">Payment Successful</string>
+    <string name="pay_now_btn_failed">Payment Failed</string>
+    <string name="pay_now_btn_later">I\'ll Update Later</string>
+
+    <!-- Notifications -->
+    <string name="notification_channel_name">Bill Due Reminders</string>
+    <string name="notification_channel_desc">Reminders 5, 3, and 1 day before credit card due dates, on due date, and when overdue</string>
+
+    <!-- Security Notice -->
+    <string name="security_notice">For your safety, CardPay never stores full card numbers, CVV, PIN, OTP, or banking passwords.</string>
+</resources>

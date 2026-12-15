@@ -1,0 +1,6 @@
+{
+  "name": "CardPay",
+  "description": "All-in-one credit card bill payment manager with multi-app UPI tracking, partial payments, analytics, and due reminders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

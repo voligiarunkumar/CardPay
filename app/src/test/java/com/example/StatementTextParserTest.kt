@@ -1,0 +1,90 @@
+package com.example
+
+import com.example.data.local.entity.CreditCardEntity
+import com.example.domain.logic.ParsedMessageType
+import com.example.domain.logic.StatementTextParser
+import com.example.domain.model.PaymentApp
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class StatementTextParserTest {
+
+    private val savedCards = listOf(
+        CreditCardEntity(1L, "HDFC Bank", "Regalia Gold", "4821", 300000.0, 0),
+        CreditCardEntity(2L, "SBI Card", "SimplyCLICK", "9034", 150000.0, 1),
+        CreditCardEntity(3L, "ICICI Bank", "Amazon Pay ICICI", "6172", 220000.0, 2)
+    )
+
+    @Test
+    fun `parses hdfc statement sms and matches saved card`() {
+        val sms = "HDFC Bank Credit Card xx4821 Statement generated. Total Amount Due: Rs. 28,500.00, Min Due: Rs. 1,425.00. Due Date: 20-Jan-2027."
+        val parsed = StatementTextParser.parse(sms, savedCards)
+
+        assertNotNull(parsed)
+        assertEquals(ParsedMessageType.BILL_STATEMENT, parsed!!.messageType)
+        assertEquals(1L, parsed.matchedCardId)
+        assertEquals("4821", parsed.lastFourDigits)
+        assertEquals(28500.0, parsed.amount!!, 0.01)
+        assertEquals(1425.0, parsed.minimumDue!!, 0.01)
+        assertEquals("2027-01", parsed.billingMonth)
+    }
+
+    @Test
+    fun `parses sbi email bill alert with INR and slash date`() {
+        val email = "Your SBI Card ending 9034 bill is ready. Statement Amount: INR 18,450.50, Minimum Amount Due: INR 950. Pay by 22/12/2026 to avoid late fees."
+        val parsed = StatementTextParser.parse(email, savedCards)
+
+        assertNotNull(parsed)
+        assertEquals(ParsedMessageType.BILL_STATEMENT, parsed!!.messageType)
+        assertEquals(2L, parsed.matchedCardId)
+        assertEquals(18450.50, parsed.amount!!, 0.01)
+        assertEquals(950.0, parsed.minimumDue!!, 0.01)
+        assertEquals("2026-12", parsed.billingMonth)
+    }
+
+    @Test
+    fun `parses payment confirmation sms with payment app and utr`() {
+        val sms = "Thank you for your payment of Rs.10,000 received towards ICICI Bank Card xx6172 via PhonePe Ref: UTR7788991122."
+        val parsed = StatementTextParser.parse(sms, savedCards)
+
+        assertNotNull(parsed)
+        assertEquals(ParsedMessageType.PAYMENT_CONFIRMATION, parsed!!.messageType)
+        assertEquals(3L, parsed.matchedCardId)
+        assertEquals(10000.0, parsed.amount!!, 0.01)
+        assertEquals(PaymentApp.PHONEPE, parsed.detectedPaymentApp)
+        assertEquals("UTR7788991122", parsed.transactionRef)
+    }
+
+    @Test
+    fun `ignores unrelated non-financial notification text`() {
+        val otpOrChat = "Hey, are we still meeting at 6pm today?"
+        assertNull(StatementTextParser.parse(otpOrChat, savedCards))
+    }
+
+    @Test
+    fun `parses newly supported issuer statements such as AU Bank and Federal Bank`() {
+        val auCard = CreditCardEntity(4L, "AU Small Finance Bank", "AU LIT", "3104", 180000.0, 2)
+        val sms = "AU Small Finance Bank Credit Card xx3104 Statement generated. Total Amount Due: Rs. 9,420.00, Min Due: Rs. 471.00. Due Date: 18-Jan-2027."
+        val parsed = StatementTextParser.parse(sms, savedCards + auCard)
+
+        assertNotNull(parsed)
+        assertEquals(ParsedMessageType.BILL_STATEMENT, parsed!!.messageType)
+        assertEquals(4L, parsed.matchedCardId)
+        assertEquals("AU Small Finance Bank", parsed.detectedBank)
+        assertEquals(9420.0, parsed.amount!!, 0.01)
+    }
+
+    @Test
+    fun `parses newly added payment gateways such as CheQ and PayZapp`() {
+        val sms = "Thank you for your payment of Rs. 5,000 received for HDFC Bank Card xx4821 via CheQ Ref: CHQ88219900."
+        val parsed = StatementTextParser.parse(sms, savedCards)
+
+        assertNotNull(parsed)
+        assertEquals(ParsedMessageType.PAYMENT_CONFIRMATION, parsed!!.messageType)
+        assertEquals(PaymentApp.CHEQ, parsed.detectedPaymentApp)
+        assertEquals(5000.0, parsed.amount!!, 0.01)
+        assertEquals("CHQ88219900", parsed.transactionRef)
+    }
+}
