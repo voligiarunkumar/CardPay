@@ -108,19 +108,23 @@ object StatementTextParser {
     )
 
     private val totalDueRegex = Regex(
-        """(?i)(?:total\s*(?:amt|amount)?\s*due|statement\s*(?:amount|balance|total)|total\s*bill|bill\s*(?:amt|amount)\s*(?:of|is)?|amt\s*due)\s*[:\-is]*\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)"""
+        """(?i)(?:total\s*(?:amt|amount)?\s*due|total\s*(?:amt|amount)|statement\s*(?:amount|balance|total)|total\s*bill|bill\s*(?:amt|amount)\s*(?:of|is)?|amt\s*due)\s*[:\-is]*\s*(?:(?:dr\.?|cr\.?)\s*)?(?:rs\.?|inr|₹)?\s*(?:(?:dr\.?|cr\.?)\s*)?([\d,]+(?:\.\d{1,2})?)"""
     )
 
     private val paymentAmtRegex = Regex(
-        """(?i)(?:payment\s*(?:of)?|received\s*(?:rs\.?|inr|₹)|paid\s*(?:rs\.?|inr|₹)?|credited\s*(?:with)?|bill\s*payment\s*(?:of)?)\s*[:\-is]*\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)"""
+        """(?i)(?:payment\s*(?:of)?|received\s*(?:rs\.?|inr|₹)|paid\s*(?:rs\.?|inr|₹)?|credited\s*(?:with)?|bill\s*payment\s*(?:of)?)\s*[:\-is]*\s*(?:(?:dr\.?|cr\.?)\s*)?(?:rs\.?|inr|₹)?\s*(?:(?:dr\.?|cr\.?)\s*)?([\d,]+(?:\.\d{1,2})?)"""
     )
 
     private val genericCurrencyRegex = Regex(
-        """(?i)(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)"""
+        """(?i)(?:rs\.?|inr|₹)\s*(?:(?:dr\.?|cr\.?)\s*)?([\d,]+(?:\.\d{1,2})?)"""
     )
 
     private val minDueRegex = Regex(
-        """(?i)(?:min(?:imum)?\s*(?:amt|amount)?\s*due|mad)\s*[:\-is]*\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)"""
+        """(?i)(?:min(?:imum)?\s*(?:amt|amount)?\s*due|min(?:imum)?\s*(?:amt|amount)|mad)\s*[:\-is]*\s*(?:(?:dr\.?|cr\.?)\s*)?(?:rs\.?|inr|₹)?\s*(?:(?:dr\.?|cr\.?)\s*)?([\d,]+(?:\.\d{1,2})?)"""
+    )
+
+    private val statementGeneratedPhraseRegex = Regex(
+        """(?i)\b(?:statement|bill)\b.{0,90}\b(?:is\s+)?(?:generated|ready)\b"""
     )
 
     private val dueDateRegex = Regex(
@@ -315,6 +319,7 @@ object StatementTextParser {
                 lower.contains("bill generated") ||
                 lower.contains("bill is generated") ||
                 lower.contains("bill is ready") ||
+                statementGeneratedPhraseRegex.containsMatchIn(cleaned) ||
                 lower.contains("total amount due") ||
                 lower.contains("total amt due") ||
                 lower.contains("total due") ||
@@ -323,7 +328,11 @@ object StatementTextParser {
                 lower.contains("min amt due") ||
                 lower.contains("min due") ||
                 lower.contains("statement balance") ||
-                ((lower.contains("credit card bill") || lower.contains("card statement") || lower.contains("bill amount")) &&
+                ((lower.contains("credit card bill") ||
+                    lower.contains("card statement") ||
+                    lower.contains("bill amount") ||
+                    lower.contains("total amt") ||
+                    lower.contains("total amount")) &&
                     (lower.contains("due") || lower.contains("pay by")))
             )
 

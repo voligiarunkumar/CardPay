@@ -128,4 +128,30 @@ class StatementTextParserTest {
         assertEquals(5000.0, parsed.amount!!, 0.01)
         assertEquals("CHQ88219900", parsed.transactionRef)
     }
+
+    @Test
+    fun `parses Axis Bank statement with INR Dr amounts and multiline Due on format`() {
+        val axisCard = CreditCardEntity(5L, "Axis Bank", "Flipkart Axis", "1756", 120000.0, 1)
+        val sms = """
+            Your statement for Axis Bank Credit Card no. XX1756 is generated.
+            Due on: 01-01-27
+            Total amt: INR  Dr. 943.00
+            Min amt due: INR  Dr. 100.00
+            Pay at axis.bank.in/ccpaynow
+            To view fees & charges: axis.bank.in/kfs
+            To view/download statement: https://ccm.axis.bank.in/AXISBK/H3Rgigsr
+        """.trimIndent()
+
+        val classified = StatementTextParser.classify(sms, savedCards + axisCard)
+        assertEquals(MessageClassification.BILL_STATEMENT, classified.classification)
+        assertNotNull(classified.parsed)
+        val parsed = classified.parsed!!
+        assertEquals(ParsedMessageType.BILL_STATEMENT, parsed.messageType)
+        assertEquals(5L, parsed.matchedCardId)
+        assertEquals("Axis Bank", parsed.detectedBank)
+        assertEquals("1756", parsed.lastFourDigits)
+        assertEquals(943.0, parsed.amount!!, 0.01)
+        assertEquals(100.0, parsed.minimumDue!!, 0.01)
+        assertEquals("2027-01", parsed.billingMonth)
+    }
 }

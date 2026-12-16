@@ -49,7 +49,7 @@ sealed interface NotificationProcessResult {
 object AutoPaymentProcessor {
     private const val PENDING_SESSION_CORRELATION_WINDOW_MS = 30L * 60L * 1000L
 
-    private val amountFallbackRegex = Regex("""(?i)(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)""")
+    private val amountFallbackRegex = Regex("""(?i)(?:rs\.?|inr|₹)\s*(?:(?:dr\.?|cr\.?)\s*)?([\d,]+(?:\.\d{1,2})?)""")
 
     suspend fun processIncomingNotification(
         packageName: String,
