@@ -1,8 +1,11 @@
 package com.example
 
+import android.app.Notification
 import android.content.Context
+import android.os.Bundle
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.notifications.BankNotificationListenerService
 import com.example.data.local.CardPayDatabase
 import com.example.data.preferences.PendingPayNowSession
 import com.example.data.preferences.UserPreferencesRepository
@@ -325,5 +328,74 @@ class AutoPaymentDetectionTest {
         assertTrue(repository.getAllTransactionsOnce().isEmpty())
         val drafts = prefs.detectedAlertsFlow.first()
         assertTrue(drafts.any { it.paymentApp == PaymentApp.PHONEPE && it.amount == 5000.0 })
+    }
+
+    @Test
+    fun yesBankStatementSms_viaMessagingStyleNotification_extractsAndCreatesBillDraft() = runTest {
+        val now = 1_765_800_000_000L
+        val yesCardOutcome = repository.addCardWithInitialBill(
+            bankName = "YES Bank",
+            cardName = "Klick",
+            lastFourDigits = "3981",
+            creditLimit = 150_000.0,
+            cardColorIndex = 1,
+            billingMonth = "2026-12",
+            statementAmount = 0.0,
+            minimumDue = 0.0,
+            statementDate = now - 5L * 86_400_000L,
+            dueDate = now + 10L * 86_400_000L,
+            nowMillis = now
+        )
+        assertTrue(yesCardOutcome is SaveCardOutcome.Success)
+
+        val fullSms = "YES BANK Credit Card XX3981 DEC-26 statement: Total due INR 18450.50 " +
+            "Min due INR 922.53 Due by 06-JAN-2027. Pay full outstanding including decimal value " +
+            "to avoid any penal charges. Pay at https://example.com/yesbank View/download: " +
+            "https://example.com/statement Password: DOB in DDMMYYYY"
+
+        val msgBundle = Bundle().apply {
+            putCharSequence("sender", "56161")
+            putCharSequence("text", fullSms)
+        }
+        val extras = Bundle().apply {
+            putCharSequence(Notification.EXTRA_TITLE, "56161")
+            putCharSequence(Notification.EXTRA_TEXT, "2 new messages")
+            putParcelableArray(Notification.EXTRA_MESSAGES, arrayOf(msgBundle))
+        }
+
+        val extracted = BankNotificationListenerService.extractFromExtras(extras)
+        assertFalse(extracted.isRedactedSensitive)
+        assertEquals(fullSms, extracted.body)
+
+        val result = AutoPaymentProcessor.processIncomingNotification(
+            packageName = "com.google.android.apps.messaging",
+            title = extracted.title,
+            bodyText = extracted.body,
+            repository = repository,
+            preferencesRepository = prefs
+        )
+
+        assertTrue(result is NotificationProcessResult.StatementDraftSaved)
+        val saved = result as NotificationProcessResult.StatementDraftSaved
+        assertEquals("3981", saved.card.lastFourDigits)
+        assertEquals(18450.50, saved.amount, 0.01)
+
+        val drafts = prefs.detectedAlertsFlow.first()
+        val yesDraft = drafts.firstOrNull { it.lastFourDigits == "3981" }
+        assertTrue(yesDraft != null)
+        assertEquals(18450.50, yesDraft!!.amount, 0.01)
+        assertEquals(922.53, yesDraft.minimumDue ?: 0.0, 0.01)
+        assertEquals("2027-01", yesDraft.billingMonth)
+    }
+
+    @Test
+    fun android15RedactedNotification_isDetectedAsRedactedSensitive() {
+        val extras = Bundle().apply {
+            putCharSequence(Notification.EXTRA_TITLE, "56161")
+            putCharSequence(Notification.EXTRA_TEXT, "Sensitive notification content hidden")
+        }
+
+        val extracted = BankNotificationListenerService.extractFromExtras(extras)
+        assertTrue(extracted.isRedactedSensitive)
     }
 }

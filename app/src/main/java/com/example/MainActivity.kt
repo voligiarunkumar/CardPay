@@ -226,6 +226,9 @@ fun CardPayRootApp(
                 Lifecycle.Event.ON_RESUME -> {
                     isAppForegrounded = true
                     notificationAccessEnabled = BankNotificationListenerService.isEnabled(context)
+                    if (notificationAccessEnabled) {
+                        BankNotificationListenerService.requestRebindIfEnabled(context)
+                    }
                     if (uiState.pendingPayNowSession != null) {
                         showPayReturnPrompt = true
                     }

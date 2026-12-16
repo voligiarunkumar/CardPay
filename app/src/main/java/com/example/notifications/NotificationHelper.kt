@@ -268,4 +268,48 @@ object NotificationHelper {
             false
         }
     }
+
+    fun showDetectedStatementNotification(
+        context: Context,
+        card: com.example.data.local.entity.CreditCardEntity,
+        amount: Double
+    ): Boolean {
+        ensureNotificationChannel(context)
+        if (!hasNotificationPermission(context)) return false
+
+        val amountStr = Formatters.formatInr(amount)
+        val title = "Bill Statement Detected • ${card.bankName} •••• ${card.lastFourDigits}"
+        val body = "Total Due $amountStr detected for ${card.bankName} ${card.cardName}. Open CardPay Home to update this bill in 1 tap."
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("extra_card_id", card.cardId)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            (40_000L + card.cardId).toInt(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        return try {
+            NotificationManagerCompat.from(context).notify(
+                (80_000L + card.cardId).toInt(),
+                notification
+            )
+            true
+        } catch (_: SecurityException) {
+            false
+        }
+    }
 }
