@@ -818,6 +818,7 @@ fun CardPayRootApp(
     if (showImportAlertDialog) {
         ImportStatementDialog(
             cards = uiState.cardsWithBills.map { it.card },
+            openBills = uiState.allBills,
             initialText = importInitialText,
             initialBillingMonth = uiState.selectedBillingMonth,
             onDismiss = { showImportAlertDialog = false },

@@ -50,8 +50,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.example.data.local.dao.BillWithDetails
 import com.example.data.local.entity.CreditCardEntity
 import com.example.domain.logic.ParsedMessageType
+import com.example.domain.logic.PaymentCoverage
 import com.example.domain.logic.StatementTextParser
 import com.example.domain.model.PaymentApp
 import com.example.domain.util.Formatters
@@ -61,6 +63,7 @@ import com.example.ui.theme.LocalCardPayColors
 @Composable
 fun ImportStatementDialog(
     cards: List<CreditCardEntity>,
+    openBills: List<BillWithDetails> = emptyList(),
     initialText: String = "",
     initialBillingMonth: String,
     onDismiss: () -> Unit,
@@ -83,8 +86,12 @@ fun ImportStatementDialog(
     val ext = LocalCardPayColors.current
 
     var rawText by remember { mutableStateOf(initialText) }
-    val classified = remember(rawText, cards) {
-        if (rawText.trim().length >= 8) StatementTextParser.classify(rawText, cards) else null
+    val classified = remember(rawText, cards, openBills) {
+        if (rawText.trim().length >= 8) {
+            StatementTextParser.classify(rawText, cards, openBills = openBills)
+        } else {
+            null
+        }
     }
     val parsed = classified?.parsed
 
@@ -228,7 +235,7 @@ fun ImportStatementDialog(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "Detected: ${parsed.classification.label}",
+                                text = "On-Device Engine (${parsed.confidencePercent}%): ${parsed.classification.label}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = ext.paid,
                                 fontWeight = FontWeight.Bold
@@ -238,6 +245,23 @@ fun ImportStatementDialog(
                                     (parsed.amount?.let { " • ${Formatters.formatInr(it)}" } ?: ""),
                                 style = MaterialTheme.typography.bodySmall
                             )
+                            if (parsed.paymentCoverage != PaymentCoverage.NOT_APPLICABLE) {
+                                val remText = parsed.remainingAfterPayment?.let { rem ->
+                                    if (rem <= 0.01) " • ₹0 remaining" else " • ${Formatters.formatInr(rem)} remaining"
+                                }.orEmpty()
+                                Text(
+                                    text = "${parsed.paymentCoverage.label} (${Formatters.formatBillingMonth(parsed.billingMonth)})$remText",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.paid,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            } else if (parsed.minimumDue != null) {
+                                Text(
+                                    text = "Min Due: ${Formatters.formatInr(parsed.minimumDue)} • Bill: ${Formatters.formatBillingMonth(parsed.billingMonth)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 } else if (classified != null && rawText.trim().length >= 10) {

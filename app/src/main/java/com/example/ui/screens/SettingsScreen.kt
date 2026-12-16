@@ -197,16 +197,16 @@ fun SettingsScreen(
                                 tint = if (notificationAccessEnabled) ext.paid else MaterialTheme.colorScheme.primary
                             )
                             Column {
-                                Text("Auto-Update UPI & Bank Payment Alerts", style = MaterialTheme.typography.titleMedium)
+                                Text("On-Device Smart Bill & Payment Engine", style = MaterialTheme.typography.titleMedium)
                                 Text(
                                     text = if (notificationAccessEnabled) {
                                         if (uiState.settings.autoRecordPaymentsEnabled) {
-                                            "Active: Gateway alerts mark payments Processing immediately and auto-confirm when bank SMS arrives (up to 72 hrs). Bank account debits/credits & card spends are strictly ignored."
+                                            "Active (100% Offline): Scores bank SMS & UPI alerts locally to match cards, bills, and full/partial payments. Bank account debits/credits & card spends are strictly ignored."
                                         } else {
-                                            "Active (Manual Review): Verified credit card bill & payment alerts appear on Home for 1-tap approval."
+                                            "Active (Manual Review, 100% Offline): Smart-scored credit card bill & payment alerts appear on Home for 1-tap approval."
                                         }
                                     } else {
-                                        "Enable Notification Access so CardPay can track gateway payments, auto-confirm delayed bank SMS, and ignore regular account debits/credits."
+                                        "Enable Notification Access so CardPay's 100% offline scoring engine can detect bills, match full/partial payments, and ignore regular account debits."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant

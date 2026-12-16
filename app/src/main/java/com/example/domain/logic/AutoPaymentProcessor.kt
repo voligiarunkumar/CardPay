@@ -74,11 +74,13 @@ object AutoPaymentProcessor {
             age in 0L..PENDING_SESSION_CORRELATION_WINDOW_MS
         }
 
+        val openBills = repository.getAllBillsWithDetailsOnce()
         val classified = StatementTextParser.classify(
             text = combined,
             savedCards = savedCards,
             nowMillis = nowMillis,
-            sourcePackageName = packageName
+            sourcePackageName = packageName,
+            openBills = openBills
         )
 
         val pkgApp = PaymentApp.fromPackageName(packageName)
@@ -214,7 +216,7 @@ object AutoPaymentProcessor {
             val preferredBillId = if (activeSession != null && matchesSessionCard(activeSession, matchedCard)) {
                 activeSession.billId
             } else {
-                null
+                parsed.matchedBillId
             }
             val sourceLabel = buildSourceLabel(packageName, title, resolvedApp)
 
@@ -243,7 +245,12 @@ object AutoPaymentProcessor {
                 matchedCardLabel = cardLabel,
                 paymentAppName = resolvedApp.displayName,
                 amount = amount,
-                reason = buildOutcomeReason(result, classified.reason)
+                reason = buildOutcomeReason(
+                    result = result,
+                    fallback = classified.reason,
+                    confidencePercent = parsed.confidencePercent,
+                    coverage = parsed.paymentCoverage
+                )
             )
             return result
         }
@@ -299,7 +306,7 @@ object AutoPaymentProcessor {
             matchedCardLabel = cardLabel,
             paymentAppName = null,
             amount = amount,
-            reason = "Saved 1-tap statement banner on Home"
+            reason = "On-device engine (${parsed.confidencePercent}%): Saved 1-tap statement banner on Home"
         )
         return NotificationProcessResult.StatementDraftSaved(card = matchedCard, amount = amount)
     }
@@ -512,18 +519,25 @@ object AutoPaymentProcessor {
             pkgApp != null
     }
 
-    private fun buildOutcomeReason(result: NotificationProcessResult, fallback: String): String {
+    private fun buildOutcomeReason(
+        result: NotificationProcessResult,
+        fallback: String,
+        confidencePercent: Int = 0,
+        coverage: PaymentCoverage = PaymentCoverage.NOT_APPLICABLE
+    ): String {
+        val confPrefix = if (confidencePercent > 0) "[$confidencePercent%] " else ""
+        val covSuffix = if (coverage != PaymentCoverage.NOT_APPLICABLE) " • ${coverage.label}" else ""
         return when (result) {
             is NotificationProcessResult.PaymentAutoRecorded -> when {
-                result.wasSettledFromPending -> "Confirmed pending ${result.paymentApp.displayName} payment with bank SMS"
-                result.wasEnrichedExisting -> "Enriched existing payment with ${result.paymentApp.displayName} / UTR"
-                result.status == TransactionStatus.PENDING -> "Recorded as Processing via ${result.paymentApp.displayName} (awaiting bank SMS)"
-                result.status == TransactionStatus.FAILED -> "Logged failed payment via ${result.paymentApp.displayName}"
-                else -> "Auto-recorded confirmed payment via ${result.paymentApp.displayName}"
+                result.wasSettledFromPending -> "${confPrefix}Confirmed pending ${result.paymentApp.displayName} payment with bank SMS$covSuffix"
+                result.wasEnrichedExisting -> "${confPrefix}Enriched existing payment with ${result.paymentApp.displayName} / UTR"
+                result.status == TransactionStatus.PENDING -> "${confPrefix}Recorded as Processing via ${result.paymentApp.displayName}$covSuffix (awaiting bank SMS)"
+                result.status == TransactionStatus.FAILED -> "${confPrefix}Logged failed payment via ${result.paymentApp.displayName}"
+                else -> "${confPrefix}Auto-recorded confirmed payment via ${result.paymentApp.displayName}$covSuffix"
             }
             is NotificationProcessResult.DuplicatePaymentSkipped -> "Duplicate payment alert skipped"
-            is NotificationProcessResult.PaymentDraftSaved -> "Saved 1-tap review banner (auto-record off)"
-            is NotificationProcessResult.StatementDraftSaved -> "Saved 1-tap bill statement banner"
+            is NotificationProcessResult.PaymentDraftSaved -> "${confPrefix}Saved 1-tap review banner (auto-record off)$covSuffix"
+            is NotificationProcessResult.StatementDraftSaved -> "${confPrefix}Saved 1-tap bill statement banner"
             is NotificationProcessResult.Ignored -> fallback
         }
     }

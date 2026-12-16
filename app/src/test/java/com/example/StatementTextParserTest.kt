@@ -1,13 +1,18 @@
 package com.example
 
+import com.example.data.local.dao.BillWithDetails
+import com.example.data.local.entity.CreditCardBillEntity
 import com.example.data.local.entity.CreditCardEntity
 import com.example.domain.logic.MessageClassification
 import com.example.domain.logic.ParsedMessageType
+import com.example.domain.logic.PaymentCoverage
 import com.example.domain.logic.StatementTextParser
+import com.example.domain.model.BillStatus
 import com.example.domain.model.PaymentApp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StatementTextParserTest {
@@ -172,5 +177,69 @@ class StatementTextParserTest {
         assertEquals(28235.50, parsed.amount!!, 0.01)
         assertEquals(26570.00, parsed.minimumDue!!, 0.01)
         assertEquals("2026-11", parsed.billingMonth)
+        assertTrue(parsed.confidencePercent >= 80)
+    }
+
+    @Test
+    fun `on-device engine parses unseen bank wording and ignores available credit limit`() {
+        val kotakCard = CreditCardEntity(7L, "Kotak Mahindra Bank", "League", "4321", 250000.0, 3)
+        val sms = "Dear Customer, your Kotak Credit Card ending 4321 stmt for Dec-26 is out. " +
+            "Pay Rs 14,500.00 or Rs 725.00 before Jan 15, 2027. Avl Lmt Rs 2,35,500.00."
+
+        val classified = StatementTextParser.classify(sms, savedCards + kotakCard)
+        assertEquals(MessageClassification.BILL_STATEMENT, classified.classification)
+        assertNotNull(classified.parsed)
+        val parsed = classified.parsed!!
+        assertEquals(7L, parsed.matchedCardId)
+        assertEquals(14500.0, parsed.amount!!, 0.01)
+        assertEquals(725.0, parsed.minimumDue!!, 0.01)
+        assertEquals("2027-01", parsed.billingMonth)
+        assertTrue(parsed.confidencePercent >= 75)
+    }
+
+    @Test
+    fun `on-device engine matches exact open bill and detects Full vs Partial vs Minimum Due payment`() {
+        val now = 1_765_800_000_000L
+        val hdfcCard = savedCards[0]
+        val openBill = BillWithDetails(
+            bill = CreditCardBillEntity(
+                billId = 101L,
+                cardId = hdfcCard.cardId,
+                billingMonth = "2026-12",
+                totalAmount = 25000.0,
+                minimumDue = 1250.0,
+                paidAmount = 0.0,
+                remainingAmount = 25000.0,
+                statementDate = now - 5L * 86_400_000L,
+                dueDate = now + 10L * 86_400_000L,
+                paymentStatus = BillStatus.UNPAID
+            ),
+            card = hdfcCard,
+            transactions = emptyList()
+        )
+
+        // 1. Full Payment
+        val fullSms = "Thank you! Payment of Rs. 25,000.00 received towards your HDFC Bank Credit Card XX4821 via CRED Ref: CRD112233."
+        val fullResult = StatementTextParser.classify(fullSms, savedCards, openBills = listOf(openBill))
+        assertEquals(MessageClassification.PAYMENT_BANK_CONFIRMED, fullResult.classification)
+        assertEquals(101L, fullResult.matchedBillId)
+        assertEquals(PaymentCoverage.FULL, fullResult.paymentCoverage)
+        assertEquals(0.0, fullResult.parsed!!.remainingAfterPayment!!, 0.01)
+
+        // 2. Partial Payment
+        val partialSms = "HDFC Bank: Payment of Rs. 10,000.00 credited to your Credit Card XX4821. Ref: UPI998877."
+        val partialResult = StatementTextParser.classify(partialSms, savedCards, openBills = listOf(openBill))
+        assertEquals(MessageClassification.PAYMENT_BANK_CONFIRMED, partialResult.classification)
+        assertEquals(101L, partialResult.matchedBillId)
+        assertEquals(PaymentCoverage.PARTIAL, partialResult.paymentCoverage)
+        assertEquals(15000.0, partialResult.parsed!!.remainingAfterPayment!!, 0.01)
+
+        // 3. Minimum Due Payment
+        val minSms = "Payment of Rs. 1,250.00 received towards HDFC Bank Credit Card XX4821."
+        val minResult = StatementTextParser.classify(minSms, savedCards, openBills = listOf(openBill))
+        assertEquals(MessageClassification.PAYMENT_BANK_CONFIRMED, minResult.classification)
+        assertEquals(101L, minResult.matchedBillId)
+        assertEquals(PaymentCoverage.MINIMUM_DUE, minResult.paymentCoverage)
+        assertEquals(23750.0, minResult.parsed!!.remainingAfterPayment!!, 0.01)
     }
 }
