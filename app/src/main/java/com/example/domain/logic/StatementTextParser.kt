@@ -87,8 +87,9 @@ object StatementTextParser {
     )
 
     // Matches masked 4-digit suffixes such as XX4821, x4821, *9876, **4821, ending 4821, card no 4821
+    // Excludes masked email addresses such as vo********1234@gmail.com
     private val lastFourRegex = Regex(
-        """(?i)(?:ending\s*(?:with|in)?\s*|card\s*(?:no\.?|number)?\s*[:#]?\s*(?:x+|\*+)?|(?:x{1,4}|\*{1,4}))\s*(\d{4})\b"""
+        """(?i)(?:ending\s*(?:with|in)?\s*|card\s*(?:no\.?|number)?\s*[:#]?\s*(?:x+|\*+)?|(?:x{1,4}|\*{1,4}))\s*(\d{4})\b(?!\S*@)"""
     )
 
     private val bankAccountContextRegex = Regex(
@@ -108,7 +109,7 @@ object StatementTextParser {
     )
 
     private val totalDueRegex = Regex(
-        """(?i)(?:total\s*(?:amt|amount)?\s*due|total\s*(?:amt|amount)|statement\s*(?:amount|balance|total)|total\s*bill|bill\s*(?:amt|amount)\s*(?:of|is)?|amt\s*due)\s*[:\-is]*\s*(?:(?:dr\.?|cr\.?)\s*)?(?:rs\.?|inr|₹)?\s*(?:(?:dr\.?|cr\.?)\s*)?([\d,]+(?:\.\d{1,2})?)"""
+        """(?i)(?:total\s*(?:amt|amount)?\s*due|total\s*(?:amt|amount)|total\s+of|tad\b|statement\s*(?:amount|balance|total)|total\s*bill|bill\s*(?:amt|amount)\s*(?:of|is)?|amt\s*due)\s*[:\-is]*\s*(?:(?:dr\.?|cr\.?)\s*)?(?:rs\.?|inr|₹)?\s*(?:(?:dr\.?|cr\.?)\s*)?([\d,]+(?:\.\d{1,2})?)"""
     )
 
     private val paymentAmtRegex = Regex(
@@ -120,15 +121,15 @@ object StatementTextParser {
     )
 
     private val minDueRegex = Regex(
-        """(?i)(?:min(?:imum)?\s*(?:amt|amount)?\s*due|min(?:imum)?\s*(?:amt|amount)|mad)\s*[:\-is]*\s*(?:(?:dr\.?|cr\.?)\s*)?(?:rs\.?|inr|₹)?\s*(?:(?:dr\.?|cr\.?)\s*)?([\d,]+(?:\.\d{1,2})?)"""
+        """(?i)(?:min(?:imum)?\s*(?:amt|amount)?\s*due|min(?:imum)?\s*(?:amt|amount)|min(?:imum)?\s+of|mad\b)\s*[:\-is]*\s*(?:(?:dr\.?|cr\.?)\s*)?(?:rs\.?|inr|₹)?\s*(?:(?:dr\.?|cr\.?)\s*)?([\d,]+(?:\.\d{1,2})?)"""
     )
 
     private val statementGeneratedPhraseRegex = Regex(
-        """(?i)\b(?:statement|bill)\b.{0,90}\b(?:is\s+)?(?:generated|ready)\b"""
+        """(?i)(?:\b(?:statement|stmt)\b.{0,90}\b(?:is\s+|has\s+been\s+)?(?:generated|ready|sent|emailed|dispatched|available)\b|\bbill\b.{0,60}\b(?:is\s+|has\s+been\s+)?(?:generated|ready)\b)"""
     )
 
     private val dueDateRegex = Regex(
-        """(?i)(?:due\s*(?:date|by|on)|pay\s*by|before)\s*[:\-is]*\s*(\d{1,2}[-/\s](?:[a-zA-Z]{3,9}|\d{1,2})[-/\s]\d{2,4}|\d{4}-\d{2}-\d{2})"""
+        """(?i)(?:(?:payment\s*)?due\s*(?:date|by|on)|pdd\b|pay\s*by|before)\s*[:\-is]*\s*(\d{1,2}[-/\s](?:[a-zA-Z]{3,9}|\d{1,2})[-/\s]\d{2,4}|\d{4}-\d{2}-\d{2})"""
     )
 
     private val standaloneDateRegex = Regex(
@@ -332,8 +333,11 @@ object StatementTextParser {
                     lower.contains("card statement") ||
                     lower.contains("bill amount") ||
                     lower.contains("total amt") ||
-                    lower.contains("total amount")) &&
-                    (lower.contains("due") || lower.contains("pay by")))
+                    lower.contains("total amount") ||
+                    lower.contains("total of") ||
+                    lower.contains("minimum of") ||
+                    lower.contains("tad")) &&
+                    (lower.contains("due") || lower.contains("pay by") || lower.contains("pdd")))
             )
 
         // 4. Credit Card Retail Spend / Merchant Purchase (STRICT — always ignored)

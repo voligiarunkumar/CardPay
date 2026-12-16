@@ -154,4 +154,23 @@ class StatementTextParserTest {
         assertEquals(100.0, parsed.minimumDue!!, 0.01)
         assertEquals("2027-01", parsed.billingMonth)
     }
+
+    @Test
+    fun `parses ICICI Bank statement with Statement is sent and Total of Rs or minimum of Rs`() {
+        val iciciCard = CreditCardEntity(6L, "ICICI Bank", "Amazon Pay", "2002", 200000.0, 8)
+        val sms = "ICICI Bank Credit Card XX2002 Statement is sent to vo******************45@gmail.com. " +
+            "Total of Rs 28,235.50 or minimum of Rs 26,570.00 is due by 08-NOV-26."
+
+        val classified = StatementTextParser.classify(sms, savedCards + iciciCard)
+        assertEquals(MessageClassification.BILL_STATEMENT, classified.classification)
+        assertNotNull(classified.parsed)
+        val parsed = classified.parsed!!
+        assertEquals(ParsedMessageType.BILL_STATEMENT, parsed.messageType)
+        assertEquals(6L, parsed.matchedCardId)
+        assertEquals("ICICI Bank", parsed.detectedBank)
+        assertEquals("2002", parsed.lastFourDigits)
+        assertEquals(28235.50, parsed.amount!!, 0.01)
+        assertEquals(26570.00, parsed.minimumDue!!, 0.01)
+        assertEquals("2026-11", parsed.billingMonth)
+    }
 }
