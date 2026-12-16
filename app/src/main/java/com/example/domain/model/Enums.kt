@@ -220,6 +220,64 @@ enum class PaymentApp(
 
     fun allPackageNames(): List<String> =
         listOfNotNull(packageName) + alternatePackageNames
+
+    companion object {
+        private val genericBankPackageTokens = listOf(
+            "com.snapwork.hdfc",
+            "com.hdfc",
+            "com.sbi.",
+            "com.sbicard",
+            "com.csam.icici",
+            "com.icicibank",
+            "com.axis.",
+            "com.kotak",
+            "com.msf.kbank",
+            "com.indusind",
+            "com.idfcfirst",
+            "com.rblbank",
+            "com.yesbank",
+            "com.americanexpress",
+            "com.hsbc",
+            "com.aubank",
+            "com.federal",
+            "com.bobcard",
+            "com.fpl.onecard"
+        )
+
+        /**
+         * Identifies the exact payment app from an Android notification's source package name.
+         */
+        fun fromPackageName(packageName: String?): PaymentApp? {
+            val pkg = packageName?.trim()?.lowercase() ?: return null
+            if (pkg.isEmpty()) return null
+
+            entries.firstOrNull { app ->
+                app.allPackageNames().any { it.equals(pkg, ignoreCase = true) }
+            }?.let { return it }
+
+            return when {
+                pkg.contains("phonepe") -> PHONEPE
+                pkg.contains("nbu.paisa") || pkg.contains("gpay") -> GOOGLE_PAY
+                pkg.contains("paytm") -> PAYTM
+                pkg.contains("dreamplug") -> CRED
+                pkg.contains("cheq") -> CHEQ
+                pkg.contains("npci.upiapp") || pkg.contains("bhim") -> BHIM
+                pkg.contains("amazon") && pkg.contains("shop") -> AMAZON_PAY
+                pkg.contains("mobikwik") -> MOBIKWIK
+                pkg.contains("freecharge") -> FREECHARGE
+                pkg.contains("gokiwi") -> KIWI
+                pkg.contains("jupiter") -> JUPITER
+                pkg.contains("epifi") -> FI_MONEY
+                pkg.contains("super.payments") -> SUPER_MONEY
+                pkg.contains("popclub") -> POP_UPI
+                pkg.contains("indwealth") || pkg.contains("indmoney") -> INDMONEY
+                pkg.contains("naviapp") -> NAVI
+                pkg.contains("payzapp") -> HDFC_PAYZAPP
+                genericBankPackageTokens.any { pkg.startsWith(it) } -> BANK_APP
+                else -> null
+            }
+        }
+    }
 }
 
 enum class BillStatus(val label: String) {

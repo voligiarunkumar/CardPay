@@ -201,4 +201,71 @@ object NotificationHelper {
             false
         }
     }
+
+    fun showAutoRecordedPaymentNotification(
+        context: Context,
+        card: com.example.data.local.entity.CreditCardEntity,
+        updatedBill: com.example.data.local.entity.CreditCardBillEntity,
+        paymentApp: com.example.domain.model.PaymentApp,
+        amount: Double,
+        status: com.example.domain.model.TransactionStatus,
+        wasSettledFromPending: Boolean = false
+    ): Boolean {
+        ensureNotificationChannel(context)
+        if (!hasNotificationPermission(context)) return false
+
+        val amountStr = Formatters.formatInr(amount)
+        val remainingStr = Formatters.formatInr(updatedBill.remainingAmount)
+        val title = when {
+            status == com.example.domain.model.TransactionStatus.FAILED ->
+                "Failed Payment Detected • ${card.bankName} •••• ${card.lastFourDigits}"
+            status == com.example.domain.model.TransactionStatus.PENDING ->
+                "Payment Processing via ${paymentApp.displayName}"
+            wasSettledFromPending ->
+                "Payment Confirmed by ${card.bankName}"
+            else ->
+                "Payment Auto-Updated via ${paymentApp.displayName}"
+        }
+        val body = when {
+            status == com.example.domain.model.TransactionStatus.FAILED ->
+                "$amountStr payment attempt via ${paymentApp.displayName} failed. Bill remains pending ($remainingStr left)."
+            status == com.example.domain.model.TransactionStatus.PENDING ->
+                "$amountStr paid via ${paymentApp.displayName} for ${card.bankName} ${card.cardName} (•••• ${card.lastFourDigits}). Marked Processing — will auto-confirm when bank SMS arrives."
+            wasSettledFromPending ->
+                "$amountStr paid via ${paymentApp.displayName} is now confirmed by ${card.bankName} (•••• ${card.lastFourDigits}). Remaining bill: $remainingStr (${updatedBill.paymentStatus.label})."
+            else ->
+                "$amountStr recorded for ${card.bankName} ${card.cardName} (•••• ${card.lastFourDigits}) via ${paymentApp.displayName}. Remaining bill: $remainingStr (${updatedBill.paymentStatus.label})."
+        }
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("extra_card_id", card.cardId)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            (30_000L + updatedBill.billId).toInt(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        return try {
+            NotificationManagerCompat.from(context).notify(
+                (70_000L + updatedBill.billId).toInt(),
+                notification
+            )
+            true
+        } catch (_: SecurityException) {
+            false
+        }
+    }
 }

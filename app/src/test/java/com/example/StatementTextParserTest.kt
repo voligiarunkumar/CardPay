@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.local.entity.CreditCardEntity
+import com.example.domain.logic.MessageClassification
 import com.example.domain.logic.ParsedMessageType
 import com.example.domain.logic.StatementTextParser
 import com.example.domain.model.PaymentApp
@@ -24,6 +25,7 @@ class StatementTextParserTest {
 
         assertNotNull(parsed)
         assertEquals(ParsedMessageType.BILL_STATEMENT, parsed!!.messageType)
+        assertEquals(MessageClassification.BILL_STATEMENT, parsed.classification)
         assertEquals(1L, parsed.matchedCardId)
         assertEquals("4821", parsed.lastFourDigits)
         assertEquals(28500.0, parsed.amount!!, 0.01)
@@ -51,6 +53,7 @@ class StatementTextParserTest {
 
         assertNotNull(parsed)
         assertEquals(ParsedMessageType.PAYMENT_CONFIRMATION, parsed!!.messageType)
+        assertEquals(MessageClassification.PAYMENT_BANK_CONFIRMED, parsed.classification)
         assertEquals(3L, parsed.matchedCardId)
         assertEquals(10000.0, parsed.amount!!, 0.01)
         assertEquals(PaymentApp.PHONEPE, parsed.detectedPaymentApp)
@@ -61,6 +64,44 @@ class StatementTextParserTest {
     fun `ignores unrelated non-financial notification text`() {
         val otpOrChat = "Hey, are we still meeting at 6pm today?"
         assertNull(StatementTextParser.parse(otpOrChat, savedCards))
+    }
+
+    @Test
+    fun `strictly classifies HDFC Bank savings account debit as IGNORED_BANK_ACCOUNT_DEBIT not bill statement`() {
+        val hdfcSentSms = "Sent Rs.5000.00 From HDFC Bank A/C *9876 To CRED On 16/12/26 Ref 412345678901"
+        val res1 = StatementTextParser.classify(hdfcSentSms, savedCards)
+        assertEquals(MessageClassification.IGNORED_BANK_ACCOUNT_DEBIT, res1.classification)
+        assertNull(res1.parsed)
+
+        val hdfcDebitedSms = "HDFC Bank: Rs 12,500.00 debited from A/c XX9876 on 16-12-26 via UPI to icicicc@axisb. Avl Bal Rs 42,100."
+        val res2 = StatementTextParser.classify(hdfcDebitedSms, savedCards)
+        assertEquals(MessageClassification.IGNORED_BANK_ACCOUNT_DEBIT, res2.classification)
+        assertNull(res2.parsed)
+    }
+
+    @Test
+    fun `strictly classifies savings account credit and salary alerts as IGNORED_BANK_ACCOUNT_CREDIT`() {
+        val creditSms = "HDFC Bank: Rs. 45,000.00 credited to your A/c XX9876 via NEFT Salary on 16-12-26."
+        val res = StatementTextParser.classify(creditSms, savedCards)
+        assertEquals(MessageClassification.IGNORED_BANK_ACCOUNT_CREDIT, res.classification)
+        assertNull(res.parsed)
+    }
+
+    @Test
+    fun `strictly classifies credit card retail spend as IGNORED_CARD_SPEND`() {
+        val spendSms = "Alert: Spent Rs. 1,450.00 on HDFC Bank Credit Card x4821 at SWIGGY on 16-12-26. Avl Lmt Rs. 2,85,000."
+        val res = StatementTextParser.classify(spendSms, savedCards)
+        assertEquals(MessageClassification.IGNORED_CARD_SPEND, res.classification)
+        assertNull(res.parsed)
+    }
+
+    @Test
+    fun `never falls back to another card of the same bank when 4-digit suffix is unrecognized`() {
+        val unknownHdfcCardBill = "HDFC Bank Credit Card xx9999 Statement generated. Total Amount Due: Rs. 14,200.00, Min Due: Rs. 710.00. Due Date: 20-Jan-2027."
+        val classified = StatementTextParser.classify(unknownHdfcCardBill, savedCards)
+        assertEquals(MessageClassification.BILL_STATEMENT, classified.classification)
+        assertNotNull(classified.parsed)
+        assertNull("Unrecognized suffix 9999 must never match saved HDFC card 4821", classified.parsed!!.matchedCardId)
     }
 
     @Test

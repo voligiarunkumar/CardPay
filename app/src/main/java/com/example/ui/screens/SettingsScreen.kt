@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.EnhancedEncryption
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Restore
@@ -31,7 +36,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -51,7 +58,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.data.preferences.NotificationActivityEntry
 import com.example.domain.audio.PaymentSoundEffect
+import com.example.domain.logic.MessageClassification
 import com.example.domain.util.Formatters
 import com.example.ui.CardPayUiState
 import com.example.ui.theme.LocalCardPayColors
@@ -60,11 +69,14 @@ import com.example.ui.theme.LocalCardPayColors
 fun SettingsScreen(
     uiState: CardPayUiState,
     notificationAccessEnabled: Boolean,
+    notificationActivity: List<NotificationActivityEntry> = emptyList(),
     onOpenNotificationAccessSettings: () -> Unit,
+    onClearNotificationActivity: () -> Unit = {},
     onToggleDarkMode: (Boolean) -> Unit,
     onToggleSoundEffects: (Boolean) -> Unit,
     onPreviewSound: (PaymentSoundEffect) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
+    onToggleAutoRecordPayments: (Boolean) -> Unit = {},
     onTriggerTestReminder: () -> Unit,
     onSaveLocalVault: () -> Unit,
     onRestoreLocalVault: () -> Unit,
@@ -76,6 +88,7 @@ fun SettingsScreen(
     var showExportPassphraseDialog by remember { mutableStateOf(false) }
     var showImportPassphraseDialog by remember { mutableStateOf(false) }
     var passphraseInput by remember { mutableStateOf("") }
+    var activityExpanded by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -184,17 +197,44 @@ fun SettingsScreen(
                                 tint = if (notificationAccessEnabled) ext.paid else MaterialTheme.colorScheme.primary
                             )
                             Column {
-                                Text("Auto-Detect Bank SMS & Email Alerts", style = MaterialTheme.typography.titleMedium)
+                                Text("Auto-Update UPI & Bank Payment Alerts", style = MaterialTheme.typography.titleMedium)
                                 Text(
                                     text = if (notificationAccessEnabled) {
-                                        "Active: Incoming SMS and email notifications matching your saved cards' last 4 digits will appear on Home for 1-tap update."
+                                        if (uiState.settings.autoRecordPaymentsEnabled) {
+                                            "Active: Gateway alerts mark payments Processing immediately and auto-confirm when bank SMS arrives (up to 72 hrs). Bank account debits/credits & card spends are strictly ignored."
+                                        } else {
+                                            "Active (Manual Review): Verified credit card bill & payment alerts appear on Home for 1-tap approval."
+                                        }
                                     } else {
-                                        "Optional: Grant Notification Access so CardPay can read incoming bank bill notifications without requiring SMS inbox permissions."
+                                        "Enable Notification Access so CardPay can track gateway payments, auto-confirm delayed bank SMS, and ignore regular account debits/credits."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto-Record Payments Automatically",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Marks gateway payments Processing right away and confirms paid balance when your credit card bank SMS arrives.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = uiState.settings.autoRecordPaymentsEnabled,
+                                onCheckedChange = onToggleAutoRecordPayments,
+                                modifier = Modifier.testTag("switch_auto_record_payments")
+                            )
                         }
                         OutlinedButton(
                             onClick = onOpenNotificationAccessSettings,
@@ -208,6 +248,100 @@ fun SettingsScreen(
                                 if (notificationAccessEnabled) "Manage Notification Access"
                                 else "Enable Notification Access"
                             )
+                        }
+                    }
+                }
+            }
+
+            // Recent Notification Activity (Diagnostic Classification Log)
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("notification_activity_card"),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { activityExpanded = !activityExpanded },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.History,
+                                    contentDescription = "Notification activity log",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Column {
+                                    Text(
+                                        text = "Notification Activity (${notificationActivity.size})",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Text(
+                                        text = "See why recent alerts were classified as Bill, Payment, or Ignored Debit/Credit.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { activityExpanded = !activityExpanded },
+                                modifier = Modifier.testTag("toggle_notification_activity_btn")
+                            ) {
+                                Icon(
+                                    imageVector = if (activityExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = if (activityExpanded) "Collapse activity" else "Expand activity"
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(visible = activityExpanded) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (notificationActivity.isEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "No financial notifications inspected yet. Newly received bank SMS and UPI alerts will appear here showing their exact classification.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(12.dp)
+                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        TextButton(
+                                            onClick = onClearNotificationActivity,
+                                            modifier = Modifier.testTag("clear_notification_activity_btn")
+                                        ) {
+                                            Text("Clear Log")
+                                        }
+                                    }
+                                    notificationActivity.forEachIndexed { idx, entry ->
+                                        if (idx > 0) {
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                                        }
+                                        NotificationActivityRow(entry = entry)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -477,7 +611,7 @@ fun SettingsScreen(
                         Text(
                             text = "• All cards, bills, and payment transactions stay 100% offline on your device.\n" +
                                 "• Never collects full card numbers, CVV, PIN, OTP, or banking passwords.\n" +
-                                "• Never marks a bill as paid until you confirm the outcome.",
+                                "• Auto-updates payments only when you explicitly grant Notification Access & enable auto-recording.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -556,4 +690,63 @@ private fun PassphrasePromptDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+@Composable
+private fun NotificationActivityRow(entry: NotificationActivityEntry) {
+    val ext = LocalCardPayColors.current
+    val (badgeBg, badgeFg) = when (entry.classification) {
+        MessageClassification.PAYMENT_BANK_CONFIRMED -> ext.paidContainer to ext.paid
+        MessageClassification.PAYMENT_GATEWAY_PROCESSING -> ext.partialContainer to ext.partial
+        MessageClassification.BILL_STATEMENT -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        MessageClassification.PAYMENT_FAILED -> ext.overdueContainer to ext.overdue
+        else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = badgeBg
+            ) {
+                Text(
+                    text = entry.classification.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = badgeFg,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+            Text(
+                text = Formatters.formatDate(entry.timestampMillis),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        val metaParts = buildList {
+            add(entry.sourceLabel)
+            entry.matchedCardLabel?.let { add(it) }
+            entry.amount?.let { add(Formatters.formatInr(it)) }
+        }
+        Text(
+            text = metaParts.joinToString(" • "),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = entry.reason,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
 }

@@ -10,15 +10,19 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.local.dao.CardPayDao
 import com.example.data.local.entity.CreditCardBillEntity
 import com.example.data.local.entity.CreditCardEntity
+import com.example.data.local.entity.MccReferenceEntity
 import com.example.data.local.entity.PaymentTransactionEntity
+import com.example.data.local.entity.QrScanHistoryEntity
 
 @Database(
     entities = [
         CreditCardEntity::class,
         CreditCardBillEntity::class,
-        PaymentTransactionEntity::class
+        PaymentTransactionEntity::class,
+        MccReferenceEntity::class,
+        QrScanHistoryEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(CardPayConverters::class)
@@ -45,6 +49,42 @@ abstract class CardPayDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE credit_cards ADD COLUMN benefitProfileJson TEXT")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS mcc_reference (
+                        mccCode TEXT NOT NULL PRIMARY KEY,
+                        categoryName TEXT NOT NULL,
+                        spendCategoryKey TEXT NOT NULL,
+                        isCustom INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS qr_scan_history (
+                        scanId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        rawPayload TEXT NOT NULL,
+                        payeeVpa TEXT NOT NULL,
+                        payeeName TEXT,
+                        mccCode TEXT,
+                        resolvedCategoryName TEXT NOT NULL,
+                        merchantId TEXT,
+                        merchantStoreId TEXT,
+                        amount REAL,
+                        currency TEXT NOT NULL,
+                        qrCodeTypeKey TEXT NOT NULL,
+                        identificationStatusKey TEXT NOT NULL,
+                        scannedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): CardPayDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -52,7 +92,7 @@ abstract class CardPayDatabase : RoomDatabase() {
                     CardPayDatabase::class.java,
                     "cardpay_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

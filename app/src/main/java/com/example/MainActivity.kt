@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -50,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -80,15 +82,20 @@ import android.provider.Settings
 import com.example.notifications.BankNotificationListenerService
 import com.example.ui.CardPayViewModel
 import com.example.ui.CardPayViewModelFactory
+import com.example.ui.MerchantScannerUiState
 import com.example.ui.UiEvent
 import com.example.ui.components.AddEditCardDialog
 import com.example.ui.components.AddMonthlyStatementDialog
+import com.example.ui.components.CardPayLaunchOverlay
 import com.example.ui.components.EditDueScheduleDialog
 import com.example.ui.components.ImportStatementDialog
 import com.example.ui.components.PayNowReturnConfirmDialog
 import com.example.ui.components.RecordPaymentDialog
 import com.example.ui.screens.CardDetailScreen
 import com.example.ui.screens.HomeDashboardScreen
+import com.example.ui.screens.MccDirectoryScreen
+import com.example.ui.screens.MerchantIdentificationScreen
+import com.example.ui.screens.MerchantQrScannerScreen
 import com.example.ui.screens.MyCardsScreen
 import com.example.ui.screens.PayNowScreen
 import com.example.ui.screens.PaymentsHistoryScreen
@@ -105,6 +112,9 @@ object Routes {
     const val SETTINGS = "settings"
     const val PAY_NOW = "pay_now/{billId}"
     const val CARD_DETAIL = "card_detail/{cardId}"
+    const val QR_SCANNER = "qr_scanner"
+    const val MERCHANT_DETAIL = "merchant_detail"
+    const val MCC_DIRECTORY = "mcc_directory"
 
     fun payNow(billId: Long) = "pay_now/$billId"
     fun cardDetail(cardId: Long) = "card_detail/$cardId"
@@ -144,15 +154,22 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: CardPayViewModel = viewModel(factory = factory)
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            var showLaunchAnimation by rememberSaveable { mutableStateOf(true) }
 
             CardPayTheme(darkTheme = uiState.settings.darkModeEnabled) {
-                CardPayRootApp(
-                    viewModel = viewModel,
-                    incomingSharedText = sharedAlertState.value,
-                    onConsumeSharedText = { sharedAlertState.value = null },
-                    deepLinkCardId = deepLinkCardIdState.value,
-                    onConsumeDeepLinkCardId = { deepLinkCardIdState.value = null }
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    CardPayRootApp(
+                        viewModel = viewModel,
+                        incomingSharedText = sharedAlertState.value,
+                        onConsumeSharedText = { sharedAlertState.value = null },
+                        deepLinkCardId = deepLinkCardIdState.value,
+                        onConsumeDeepLinkCardId = { deepLinkCardIdState.value = null }
+                    )
+                    CardPayLaunchOverlay(
+                        visible = showLaunchAnimation,
+                        onFinished = { showLaunchAnimation = false }
+                    )
+                }
             }
         }
     }
@@ -187,6 +204,10 @@ fun CardPayRootApp(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val confirmSuccessDraft by viewModel.confirmSuccessDraft.collectAsStateWithLifecycle()
+    val scannerState by viewModel.scannerState.collectAsStateWithLifecycle()
+    val mccMappings by viewModel.mccMappings.collectAsStateWithLifecycle()
+    val qrScanHistory by viewModel.qrScanHistory.collectAsStateWithLifecycle()
+    val notificationActivity by viewModel.notificationActivity.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -460,6 +481,12 @@ fun CardPayRootApp(
                                 importInitialText = ""
                                 showImportAlertDialog = true
                             },
+                            onScanQrClick = {
+                                viewModel.clearScannerState()
+                                navController.navigate(Routes.QR_SCANNER) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onApplyDetectedAlert = viewModel::applyDetectedAlert,
                             onDismissDetectedAlert = viewModel::dismissDetectedAlert
                         )
@@ -491,6 +518,8 @@ fun CardPayRootApp(
                         PaymentsHistoryScreen(
                             uiState = uiState,
                             onAddPaymentClick = { openAddPayment(null) },
+                            onConfirmPendingTransaction = viewModel::confirmPendingTransaction,
+                            onMarkPendingTransactionFailed = viewModel::markPendingTransactionFailed,
                             onDeleteTransaction = viewModel::deleteTransaction
                         )
                     }
@@ -503,6 +532,7 @@ fun CardPayRootApp(
                         SettingsScreen(
                             uiState = uiState,
                             notificationAccessEnabled = notificationAccessEnabled,
+                            notificationActivity = notificationActivity,
                             onOpenNotificationAccessSettings = {
                                 try {
                                     context.startActivity(
@@ -516,6 +546,7 @@ fun CardPayRootApp(
                                     }
                                 }
                             },
+                            onClearNotificationActivity = viewModel::clearNotificationActivityLog,
                             onToggleDarkMode = viewModel::setDarkMode,
                             onToggleSoundEffects = viewModel::setSoundEffectsEnabled,
                             onPreviewSound = { effect ->
@@ -530,6 +561,7 @@ fun CardPayRootApp(
                                     viewModel.setNotificationsEnabled(context, enabled)
                                 }
                             },
+                            onToggleAutoRecordPayments = viewModel::setAutoRecordPaymentsEnabled,
                             onTriggerTestReminder = {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                     !NotificationHelper.hasNotificationPermission(context)
@@ -597,7 +629,79 @@ fun CardPayRootApp(
                             onAddPaymentClick = { bill -> openAddPayment(bill) },
                             onAddMonthlyStatementClick = { card -> statementDialogCard = card },
                             onEditDueScheduleClick = { card -> editingDueScheduleCard = card },
+                            onConfirmPendingTransaction = viewModel::confirmPendingTransaction,
+                            onMarkPendingTransactionFailed = viewModel::markPendingTransactionFailed,
                             onDeleteTransaction = viewModel::deleteTransaction
+                        )
+                    }
+
+                    composable(Routes.QR_SCANNER) {
+                        MerchantQrScannerScreen(
+                            scannerState = scannerState,
+                            scanHistory = qrScanHistory,
+                            onBack = { navController.popBackStack() },
+                            onQrPayloadDetected = { raw ->
+                                viewModel.processScannedQrPayload(
+                                    rawPayload = raw,
+                                    saveToHistory = true,
+                                    onParsedSuccess = {
+                                        navController.navigate(Routes.MERCHANT_DETAIL) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                )
+                            },
+                            onDecodingStarted = viewModel::setScannerDecoding,
+                            onDecodingError = { msg -> viewModel.setScannerError(msg) },
+                            onDismissError = viewModel::clearScannerState,
+                            onHistoryItemClick = { item ->
+                                viewModel.reopenScanHistoryItem(item) {
+                                    navController.navigate(Routes.MERCHANT_DETAIL) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            onDeleteHistoryItem = viewModel::deleteQrScanHistoryItem,
+                            onClearAllHistory = viewModel::clearQrScanHistory,
+                            onOpenMccDirectory = {
+                                navController.navigate(Routes.MCC_DIRECTORY) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
+
+                    composable(Routes.MERCHANT_DETAIL) {
+                        val activeReport = (scannerState as? MerchantScannerUiState.Result)?.report
+                        MerchantIdentificationScreen(
+                            report = activeReport,
+                            verificationProviderName = viewModel.merchantVerificationProviderName,
+                            onBack = { navController.popBackStack() },
+                            onScanAnother = {
+                                viewModel.clearScannerState()
+                                val popped = navController.popBackStack(Routes.QR_SCANNER, inclusive = false)
+                                if (!popped) {
+                                    navController.navigate(Routes.QR_SCANNER) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            onOpenMccDirectory = {
+                                navController.navigate(Routes.MCC_DIRECTORY) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
+
+                    composable(Routes.MCC_DIRECTORY) {
+                        MccDirectoryScreen(
+                            mccMappings = mccMappings,
+                            onBack = { navController.popBackStack() },
+                            onSaveMcc = { code, name, spendCat, onComplete ->
+                                viewModel.upsertMccMapping(code, name, spendCat, onComplete)
+                            },
+                            onDeleteMcc = viewModel::deleteMccMapping
                         )
                     }
                 }
@@ -607,10 +711,12 @@ fun CardPayRootApp(
 
     // Add / Edit Card Dialog
     if (showAddCardDialog) {
+        var latestBenefitJson by remember(editingCard) { mutableStateOf(editingCard?.benefitProfileJson) }
         AddEditCardDialog(
             existingCard = editingCard,
             defaultBillingMonth = uiState.selectedBillingMonth,
             onDismiss = { showAddCardDialog = false; editingCard = null },
+            onBenefitProfilePrepared = { json -> latestBenefitJson = json },
             onSaveNewCard = { bank, name, last4, limit, colorIdx, month, stmtAmt, minDue, stmtDate, dueDate, genDay, genStart, genEnd, dueDay, rangeStart, rangeEnd ->
                 viewModel.addCreditCard(
                     bankName = bank,
@@ -628,7 +734,8 @@ fun CardPayRootApp(
                     billGenDayRangeEnd = genEnd,
                     dueDayOfMonth = dueDay,
                     dueDayRangeStart = rangeStart,
-                    dueDayRangeEnd = rangeEnd
+                    dueDayRangeEnd = rangeEnd,
+                    benefitProfileJson = latestBenefitJson
                 ) { ok ->
                     if (ok) {
                         showAddCardDialog = false
@@ -649,7 +756,8 @@ fun CardPayRootApp(
                     billGenDayRangeEnd = genEnd,
                     dueDayOfMonth = dueDay,
                     dueDayRangeStart = rangeStart,
-                    dueDayRangeEnd = rangeEnd
+                    dueDayRangeEnd = rangeEnd,
+                    benefitProfileJson = latestBenefitJson
                 ) { ok ->
                     if (ok) {
                         showAddCardDialog = false
@@ -779,6 +887,11 @@ fun CardPayRootApp(
                 showPayReturnPrompt = false
                 manualGuideDialog = null
                 viewModel.onConfirmPayNowSuccessful(pendingSession)
+            },
+            onProcessing = {
+                showPayReturnPrompt = false
+                manualGuideDialog = null
+                viewModel.onConfirmPayNowProcessing(pendingSession)
             },
             onFailed = {
                 showPayReturnPrompt = false

@@ -7,14 +7,18 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.example.CardPayApplication
-import com.example.data.preferences.DetectedAlertDraft
-import com.example.domain.logic.StatementTextParser
+import com.example.domain.audio.PaymentSoundEffect
+import com.example.domain.audio.PaymentSoundPlayer
+import com.example.domain.logic.AutoPaymentProcessor
+import com.example.domain.logic.NotificationProcessResult
+import com.example.domain.model.BillStatus
+import com.example.domain.model.TransactionStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import java.util.UUID
 
 class BankNotificationListenerService : NotificationListenerService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -22,69 +26,48 @@ class BankNotificationListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val notification = sbn?.notification ?: return
         val pkg = sbn.packageName ?: return
-        if (pkg == packageName) return // Ignore CardPay's own reminders
+        if (pkg == packageName) return // Ignore CardPay's own notifications
 
         val extras = notification.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
-        val combined = listOf(title, bigText.ifBlank { text }).filter { it.isNotBlank() }.joinToString(" ")
-        if (combined.length < 12) return
+        val body = bigText.ifBlank { text }
+        if (title.isBlank() && body.length < 10) return
 
         val app = application as? CardPayApplication ?: return
         serviceScope.launch {
-            val savedCards = app.repository.getAllCardsOnce()
-            if (savedCards.isEmpty()) return@launch
-
-            val now = System.currentTimeMillis()
-            val parsed = StatementTextParser.parse(combined, savedCards, now) ?: return@launch
-            val matchedCardId = parsed.matchedCardId ?: return@launch
-            val amount = parsed.amount ?: return@launch
-            val matchedCard = savedCards.firstOrNull { it.cardId == matchedCardId } ?: return@launch
-
-            val inBillGenWindow = parsed.messageType == com.example.domain.logic.ParsedMessageType.BILL_STATEMENT &&
-                com.example.domain.logic.BillingCalculator.isWithinBillGenWindow(
-                    card = matchedCard,
-                    nowMillis = now,
-                    leadDays = 1
-                )
-            val inDueWindow = com.example.domain.logic.BillingCalculator.isWithinCardDueWindow(
-                card = matchedCard,
-                nowMillis = now,
-                leadDays = 3
+            val result = AutoPaymentProcessor.processIncomingNotification(
+                packageName = pkg,
+                title = title,
+                bodyText = body,
+                repository = app.repository,
+                preferencesRepository = app.preferencesRepository
             )
-            val resolvedDueDate = parsed.dueDateMillis
-                ?: com.example.domain.logic.BillingCalculator.resolveScheduledDueDateMillis(matchedCard, now)
 
-            val baseSourceLabel = when {
-                pkg.contains("gm") || pkg.contains("mail") || pkg.contains("outlook") -> "Email Notification"
-                pkg.contains("messaging") || pkg.contains("sms") -> "SMS Notification"
-                else -> title.ifBlank { "Bank Notification" }
+            if (result is NotificationProcessResult.PaymentAutoRecorded && !result.wasEnrichedExisting) {
+                val settings = app.preferencesRepository.settingsFlow.first()
+                if (settings.notificationsEnabled) {
+                    NotificationHelper.showAutoRecordedPaymentNotification(
+                        context = applicationContext,
+                        card = result.card,
+                        updatedBill = result.updatedBill,
+                        paymentApp = result.paymentApp,
+                        amount = result.amount,
+                        status = result.status,
+                        wasSettledFromPending = result.wasSettledFromPending
+                    )
+                }
+                if (settings.soundEffectsEnabled) {
+                    val effect = when {
+                        result.status == TransactionStatus.FAILED -> PaymentSoundEffect.PAYMENT_FAILED
+                        result.status == TransactionStatus.PENDING -> PaymentSoundEffect.PARTIAL_PAYMENT
+                        result.updatedBill.paymentStatus == BillStatus.PAID -> PaymentSoundEffect.FULL_PAYMENT
+                        else -> PaymentSoundEffect.PARTIAL_PAYMENT
+                    }
+                    PaymentSoundPlayer.play(applicationContext, effect)
+                }
             }
-            val sourceLabel = when {
-                inBillGenWindow -> "Bill Gen Window • $baseSourceLabel"
-                inDueWindow -> "Due Window • $baseSourceLabel"
-                else -> baseSourceLabel
-            }
-
-            app.preferencesRepository.addDetectedAlertDraft(
-                DetectedAlertDraft(
-                    id = UUID.randomUUID().toString(),
-                    sourceLabel = sourceLabel,
-                    messageType = parsed.messageType,
-                    matchedCardId = matchedCard.cardId,
-                    bankName = matchedCard.bankName,
-                    lastFourDigits = matchedCard.lastFourDigits,
-                    amount = amount,
-                    minimumDue = parsed.minimumDue,
-                    dueDateMillis = resolvedDueDate,
-                    billingMonth = parsed.billingMonth,
-                    paymentApp = parsed.detectedPaymentApp,
-                    transactionRef = parsed.transactionRef,
-                    rawSnippet = combined.take(280),
-                    detectedAtMillis = now
-                )
-            )
         }
     }
 

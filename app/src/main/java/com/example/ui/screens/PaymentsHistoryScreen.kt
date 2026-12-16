@@ -23,8 +23,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -32,9 +35,11 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +70,8 @@ import com.example.ui.theme.LocalCardPayColors
 fun PaymentsHistoryScreen(
     uiState: CardPayUiState,
     onAddPaymentClick: () -> Unit,
+    onConfirmPendingTransaction: (PaymentTransactionEntity) -> Unit = {},
+    onMarkPendingTransactionFailed: (PaymentTransactionEntity) -> Unit = {},
     onDeleteTransaction: (PaymentTransactionEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -275,6 +282,8 @@ fun PaymentsHistoryScreen(
                     ) { item ->
                         TransactionHistoryCard(
                             item = item,
+                            onConfirmPending = { onConfirmPendingTransaction(item.transaction) },
+                            onMarkFailed = { onMarkPendingTransactionFailed(item.transaction) },
                             onViewScreenshot = { path -> viewerScreenshotPath = path },
                             onDelete = { onDeleteTransaction(item.transaction) }
                         )
@@ -292,6 +301,8 @@ fun PaymentsHistoryScreen(
 @Composable
 private fun TransactionHistoryCard(
     item: TransactionItemUi,
+    onConfirmPending: () -> Unit,
+    onMarkFailed: () -> Unit,
     onViewScreenshot: (String) -> Unit,
     onDelete: () -> Unit
 ) {
@@ -304,91 +315,142 @@ private fun TransactionHistoryCard(
             .testTag("tx_item_${tx.transactionId}"),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (tx.paymentStatus == TransactionStatus.PENDING) {
+                ext.partial.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+            }
+        )
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Color(tx.paymentApp.brandColorHex).copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text(
-                        text = tx.paymentApp.shortLabel.take(2).uppercase(),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color(tx.paymentApp.brandColorHex),
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color(tx.paymentApp.brandColorHex).copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = tx.paymentApp.displayName,
-                            style = MaterialTheme.typography.titleSmall
+                            text = tx.paymentApp.shortLabel.take(2).uppercase(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(tx.paymentApp.brandColorHex),
+                            fontWeight = FontWeight.Bold
                         )
-                        TransactionStatusBadge(status = tx.paymentStatus)
                     }
-                    Text(
-                        text = "${item.bankName} ${item.cardName} (•••• ${item.lastFourDigits})",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "${Formatters.formatDate(tx.paymentDate)} • Bill: ${Formatters.formatBillingMonth(item.billingMonth)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (tx.transactionReference.isNotBlank()) {
+
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = tx.paymentApp.displayName,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            TransactionStatusBadge(status = tx.paymentStatus)
+                        }
                         Text(
-                            text = "Ref: ${tx.transactionReference}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                            text = "${item.bankName} ${item.cardName} (•••• ${item.lastFourDigits})",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "${Formatters.formatDate(tx.paymentDate)} • Bill: ${Formatters.formatBillingMonth(item.billingMonth)}",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (tx.transactionReference.isNotBlank()) {
+                            Text(
+                                text = "Ref: ${tx.transactionReference}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
-            }
 
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = Formatters.formatInr(tx.paymentAmount),
-                    style = AmountInlineStyle.copy(fontFamily = JetBrainsMono),
-                    color = if (tx.paymentStatus == TransactionStatus.SUCCESSFUL) ext.paid else ext.overdue,
-                    fontWeight = FontWeight.Bold
-                )
-                Row {
-                    if (!tx.screenshotPath.isNullOrBlank()) {
-                        IconButton(onClick = { onViewScreenshot(tx.screenshotPath) }) {
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = Formatters.formatInr(tx.paymentAmount),
+                        style = AmountInlineStyle.copy(fontFamily = JetBrainsMono),
+                        color = when (tx.paymentStatus) {
+                            TransactionStatus.SUCCESSFUL -> ext.paid
+                            TransactionStatus.PENDING -> ext.partial
+                            TransactionStatus.FAILED -> ext.overdue
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row {
+                        if (!tx.screenshotPath.isNullOrBlank()) {
+                            IconButton(onClick = { onViewScreenshot(tx.screenshotPath) }) {
+                                Icon(
+                                    imageVector = Icons.Default.Image,
+                                    contentDescription = "View screenshot",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        IconButton(onClick = onDelete) {
                             Icon(
-                                imageVector = Icons.Default.Image,
-                                contentDescription = "View screenshot",
-                                tint = MaterialTheme.colorScheme.primary,
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete transaction",
+                                tint = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                    IconButton(onClick = onDelete) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = "Delete transaction",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
-                        )
+                }
+            }
+
+            if (tx.paymentStatus == TransactionStatus.PENDING) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onConfirmPending,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("history_confirm_pending_${tx.transactionId}"),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ext.paid),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Confirm Paid", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = onMarkFailed,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("history_fail_pending_${tx.transactionId}"),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ext.overdue),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.overdue),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Mark Failed", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }

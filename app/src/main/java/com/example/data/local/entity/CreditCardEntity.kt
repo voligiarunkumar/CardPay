@@ -17,5 +17,6 @@ data class CreditCardEntity(
     val dueDayOfMonth: Int? = null,
     val dueDayRangeStart: Int? = null,
     val dueDayRangeEnd: Int? = null,
+    val benefitProfileJson: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )

@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.logic.MessageClassification
 import com.example.domain.logic.ParsedMessageType
 import com.example.domain.model.PaymentApp
 import kotlinx.coroutines.flow.Flow
@@ -44,10 +45,22 @@ data class DetectedAlertDraft(
     val detectedAtMillis: Long
 )
 
+data class NotificationActivityEntry(
+    val id: String,
+    val timestampMillis: Long,
+    val sourceLabel: String,
+    val classification: MessageClassification,
+    val matchedCardLabel: String?,
+    val paymentAppName: String?,
+    val amount: Double?,
+    val reason: String
+)
+
 data class AppSettingsState(
     val darkModeEnabled: Boolean = false,
     val notificationsEnabled: Boolean = true,
     val soundEffectsEnabled: Boolean = true,
+    val autoRecordPaymentsEnabled: Boolean = true,
     val lastVaultBackupMillis: Long = 0L
 )
 
@@ -56,9 +69,11 @@ class UserPreferencesRepository(private val context: Context) {
         val DARK_MODE = booleanPreferencesKey("dark_mode")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
         val SOUND_EFFECTS_ENABLED = booleanPreferencesKey("sound_effects_enabled")
+        val AUTO_RECORD_PAYMENTS = booleanPreferencesKey("auto_record_payments_enabled")
         val SENT_REMINDERS = stringSetPreferencesKey("sent_reminders")
         val LAST_VAULT_BACKUP = longPreferencesKey("last_vault_backup")
         val DETECTED_ALERTS_JSON = stringPreferencesKey("detected_alerts_json")
+        val NOTIFICATION_ACTIVITY_JSON = stringPreferencesKey("notification_activity_json")
 
         val PENDING_BILL_ID = longPreferencesKey("pending_pay_bill_id")
         val PENDING_BANK_NAME = stringPreferencesKey("pending_pay_bank_name")
@@ -73,6 +88,7 @@ class UserPreferencesRepository(private val context: Context) {
             darkModeEnabled = prefs[Keys.DARK_MODE] ?: false,
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
             soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS_ENABLED] ?: true,
+            autoRecordPaymentsEnabled = prefs[Keys.AUTO_RECORD_PAYMENTS] ?: true,
             lastVaultBackupMillis = prefs[Keys.LAST_VAULT_BACKUP] ?: 0L
         )
     }
@@ -95,6 +111,10 @@ class UserPreferencesRepository(private val context: Context) {
         parseDetectedAlerts(prefs[Keys.DETECTED_ALERTS_JSON])
     }
 
+    val notificationActivityFlow: Flow<List<NotificationActivityEntry>> = context.cardPayDataStore.data.map { prefs ->
+        parseNotificationActivity(prefs[Keys.NOTIFICATION_ACTIVITY_JSON])
+    }
+
     suspend fun setDarkMode(enabled: Boolean) {
         context.cardPayDataStore.edit { it[Keys.DARK_MODE] = enabled }
     }
@@ -105,6 +125,10 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setSoundEffectsEnabled(enabled: Boolean) {
         context.cardPayDataStore.edit { it[Keys.SOUND_EFFECTS_ENABLED] = enabled }
+    }
+
+    suspend fun setAutoRecordPaymentsEnabled(enabled: Boolean) {
+        context.cardPayDataStore.edit { it[Keys.AUTO_RECORD_PAYMENTS] = enabled }
     }
 
     suspend fun setLastVaultBackupMillis(timestamp: Long) {
@@ -154,6 +178,29 @@ class UserPreferencesRepository(private val context: Context) {
             val filtered = parseDetectedAlerts(prefs[Keys.DETECTED_ALERTS_JSON])
                 .filterNot { it.id == id }
             prefs[Keys.DETECTED_ALERTS_JSON] = serializeDetectedAlerts(filtered)
+        }
+    }
+
+    suspend fun addNotificationActivityEntry(entry: NotificationActivityEntry) {
+        context.cardPayDataStore.edit { prefs ->
+            val current = parseNotificationActivity(prefs[Keys.NOTIFICATION_ACTIVITY_JSON]).toMutableList()
+            // Avoid flooding the log with identical back-to-back updates within 5 seconds
+            val recentDup = current.firstOrNull()?.let { latest ->
+                latest.classification == entry.classification &&
+                    latest.sourceLabel == entry.sourceLabel &&
+                    latest.reason == entry.reason &&
+                    kotlin.math.abs(entry.timestampMillis - latest.timestampMillis) < 5_000L
+            } == true
+            if (!recentDup) {
+                current.add(0, entry)
+                prefs[Keys.NOTIFICATION_ACTIVITY_JSON] = serializeNotificationActivity(current.take(20))
+            }
+        }
+    }
+
+    suspend fun clearNotificationActivityLog() {
+        context.cardPayDataStore.edit { prefs ->
+            prefs.remove(Keys.NOTIFICATION_ACTIVITY_JSON)
         }
     }
 
@@ -220,6 +267,48 @@ class UserPreferencesRepository(private val context: Context) {
                 if (d.transactionRef != null) put("transactionRef", d.transactionRef)
                 put("rawSnippet", d.rawSnippet)
                 put("detectedAtMillis", d.detectedAtMillis)
+            })
+        }
+        return array.toString()
+    }
+
+    private fun parseNotificationActivity(json: String?): List<NotificationActivityEntry> {
+        if (json.isNullOrBlank()) return emptyList()
+        return try {
+            val array = JSONArray(json)
+            (0 until array.length()).map { idx ->
+                val obj = array.getJSONObject(idx)
+                val cls = MessageClassification.entries.firstOrNull {
+                    it.name == obj.optString("classification")
+                } ?: MessageClassification.IGNORED_UNCLASSIFIED
+                NotificationActivityEntry(
+                    id = obj.getString("id"),
+                    timestampMillis = obj.optLong("timestampMillis", 0L),
+                    sourceLabel = obj.optString("sourceLabel", "Notification"),
+                    classification = cls,
+                    matchedCardLabel = obj.optString("matchedCardLabel").takeIf { it.isNotBlank() },
+                    paymentAppName = obj.optString("paymentAppName").takeIf { it.isNotBlank() },
+                    amount = if (obj.has("amount")) obj.getDouble("amount") else null,
+                    reason = obj.optString("reason", "")
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun serializeNotificationActivity(list: List<NotificationActivityEntry>): String {
+        val array = JSONArray()
+        list.forEach { entry ->
+            array.put(JSONObject().apply {
+                put("id", entry.id)
+                put("timestampMillis", entry.timestampMillis)
+                put("sourceLabel", entry.sourceLabel)
+                put("classification", entry.classification.name)
+                if (!entry.matchedCardLabel.isNullOrBlank()) put("matchedCardLabel", entry.matchedCardLabel)
+                if (!entry.paymentAppName.isNullOrBlank()) put("paymentAppName", entry.paymentAppName)
+                if (entry.amount != null) put("amount", entry.amount)
+                put("reason", entry.reason)
             })
         }
         return array.toString()

@@ -22,8 +22,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -41,6 +44,7 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -66,6 +70,9 @@ import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.example.data.local.dao.BillWithDetails
 import com.example.data.local.entity.CreditCardEntity
+import com.example.domain.merchant.CardBenefitProfile
+import com.example.domain.merchant.MerchantSpendCategory
+import com.example.domain.merchant.OfficialCardBenefitsCatalog
 import com.example.domain.model.BankCardCatalog
 import com.example.domain.model.PaymentApp
 import com.example.domain.model.TransactionStatus
@@ -117,11 +124,48 @@ fun AddEditCardDialog(
         dueDayOfMonth: Int?,
         dueDayRangeStart: Int?,
         dueDayRangeEnd: Int?
-    ) -> Unit
+    ) -> Unit,
+    onBenefitProfilePrepared: (String) -> Unit = {}
 ) {
     val isEdit = existingCard != null
     var bankName by remember { mutableStateOf(existingCard?.bankName ?: "") }
     var cardName by remember { mutableStateOf(existingCard?.cardName ?: "") }
+    val initialBenefits = remember(existingCard) {
+        CardBenefitProfile.fromJson(existingCard?.benefitProfileJson)
+            ?: OfficialCardBenefitsCatalog.resolveDefault(
+                existingCard?.bankName.orEmpty(),
+                existingCard?.cardName.orEmpty()
+            )
+    }
+    var benefitsProfile by remember(existingCard) { mutableStateOf(initialBenefits) }
+    var benefitsManuallyEdited by remember(existingCard) { mutableStateOf(existingCard?.benefitProfileJson != null) }
+    var benefitsExpanded by remember { mutableStateOf(false) }
+    var baseRateText by remember(existingCard) { mutableStateOf(initialBenefits.baseRewardRatePercent.toString()) }
+    var groceryRateText by remember(existingCard) {
+        mutableStateOf(initialBenefits.categoryRates[MerchantSpendCategory.GROCERY]?.toString() ?: "")
+    }
+    var diningRateText by remember(existingCard) {
+        mutableStateOf(initialBenefits.categoryRates[MerchantSpendCategory.DINING]?.toString() ?: "")
+    }
+    var utilitiesRateText by remember(existingCard) {
+        mutableStateOf(initialBenefits.categoryRates[MerchantSpendCategory.UTILITIES]?.toString() ?: "")
+    }
+    var travelRateText by remember(existingCard) {
+        mutableStateOf(initialBenefits.categoryRates[MerchantSpendCategory.TRAVEL]?.toString() ?: "")
+    }
+    var benefitSummaryText by remember(existingCard) { mutableStateOf(initialBenefits.benefitSummary) }
+
+    fun preloadIssuerBenefits(nextBank: String, nextCard: String) {
+        if (benefitsManuallyEdited) return
+        val resolved = OfficialCardBenefitsCatalog.resolveDefault(nextBank, nextCard)
+        benefitsProfile = resolved
+        baseRateText = resolved.baseRewardRatePercent.toString()
+        groceryRateText = resolved.categoryRates[MerchantSpendCategory.GROCERY]?.toString() ?: ""
+        diningRateText = resolved.categoryRates[MerchantSpendCategory.DINING]?.toString() ?: ""
+        utilitiesRateText = resolved.categoryRates[MerchantSpendCategory.UTILITIES]?.toString() ?: ""
+        travelRateText = resolved.categoryRates[MerchantSpendCategory.TRAVEL]?.toString() ?: ""
+        benefitSummaryText = resolved.benefitSummary
+    }
     var lastFour by remember { mutableStateOf(existingCard?.lastFourDigits ?: "") }
     var creditLimitText by remember {
         mutableStateOf(existingCard?.creditLimit?.toLong()?.toString() ?: "")
@@ -259,6 +303,7 @@ fun AddEditCardDialog(
                                     if (cardName.isNotBlank() && matchingCards.none { it.equals(cardName, ignoreCase = true) }) {
                                         cardName = ""
                                     }
+                                    preloadIssuerBenefits(optionBank, cardName)
                                     bankDropdownExpanded = false
                                     errorMsg = null
                                 },
@@ -322,6 +367,7 @@ fun AddEditCardDialog(
                                 onClick = {
                                     cardName = optionCard
                                     customCardMode = false
+                                    preloadIssuerBenefits(bankName, optionCard)
                                     cardDropdownExpanded = false
                                     errorMsg = null
                                 },
@@ -498,6 +544,166 @@ fun AddEditCardDialog(
                     }
                 )
 
+                // Preloaded & Editable Card Benefits (used by QR Best-Card Recommender)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { benefitsExpanded = !benefitsExpanded }
+                                .testTag("card_benefits_toggle"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Stars,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Card Benefits & Rewards (Editable)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "${benefitsProfile.officialSourceLabel} • Base ${baseRateText.ifBlank { "1.0" }}%" +
+                                            if (benefitsProfile.isRupayUpiEnabled) " • RuPay UPI" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = if (benefitsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (benefitsExpanded) "Collapse benefits" else "Expand benefits"
+                            )
+                        }
+
+                        if (benefitsExpanded) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("RuPay Credit-on-UPI", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "Enable if this card links to UPI merchant QR apps",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = benefitsProfile.isRupayUpiEnabled,
+                                    onCheckedChange = { checked ->
+                                        benefitsManuallyEdited = true
+                                        benefitsProfile = benefitsProfile.copy(
+                                            isRupayUpiEnabled = checked,
+                                            officialSourceLabel = "Custom Edited Benefits"
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("switch_rupay_upi")
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = baseRateText,
+                                    onValueChange = { v ->
+                                        benefitsManuallyEdited = true
+                                        baseRateText = v.filter { it.isDigit() || it == '.' }
+                                    },
+                                    label = { Text("Base %") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("input_benefit_base_rate")
+                                )
+                                OutlinedTextField(
+                                    value = groceryRateText,
+                                    onValueChange = { v ->
+                                        benefitsManuallyEdited = true
+                                        groceryRateText = v.filter { it.isDigit() || it == '.' }
+                                    },
+                                    label = { Text("Grocery %") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = diningRateText,
+                                    onValueChange = { v ->
+                                        benefitsManuallyEdited = true
+                                        diningRateText = v.filter { it.isDigit() || it == '.' }
+                                    },
+                                    label = { Text("Dining %") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = utilitiesRateText,
+                                    onValueChange = { v ->
+                                        benefitsManuallyEdited = true
+                                        utilitiesRateText = v.filter { it.isDigit() || it == '.' }
+                                    },
+                                    label = { Text("Utilities %") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = travelRateText,
+                                    onValueChange = { v ->
+                                        benefitsManuallyEdited = true
+                                        travelRateText = v.filter { it.isDigit() || it == '.' }
+                                    },
+                                    label = { Text("Travel %") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = benefitSummaryText,
+                                onValueChange = {
+                                    benefitsManuallyEdited = true
+                                    benefitSummaryText = it
+                                },
+                                label = { Text("Benefits Summary") },
+                                maxLines = 2,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
                 if (!isEdit) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
@@ -637,6 +843,20 @@ fun AddEditCardDialog(
                                 errorMsg = "Enter valid start and end days (1–31) for the due date range."
                                 return@Button
                             }
+
+                            val updatedCategoryRates = benefitsProfile.categoryRates.toMutableMap()
+                            groceryRateText.toDoubleOrNull()?.let { updatedCategoryRates[MerchantSpendCategory.GROCERY] = it.coerceIn(0.0, 50.0) }
+                            diningRateText.toDoubleOrNull()?.let { updatedCategoryRates[MerchantSpendCategory.DINING] = it.coerceIn(0.0, 50.0) }
+                            utilitiesRateText.toDoubleOrNull()?.let { updatedCategoryRates[MerchantSpendCategory.UTILITIES] = it.coerceIn(0.0, 50.0) }
+                            travelRateText.toDoubleOrNull()?.let { updatedCategoryRates[MerchantSpendCategory.TRAVEL] = it.coerceIn(0.0, 50.0) }
+
+                            val finalBenefits = benefitsProfile.copy(
+                                baseRewardRatePercent = (baseRateText.toDoubleOrNull() ?: benefitsProfile.baseRewardRatePercent).coerceIn(0.0, 50.0),
+                                categoryRates = updatedCategoryRates,
+                                benefitSummary = benefitSummaryText.trim().ifBlank { benefitsProfile.benefitSummary },
+                                officialSourceLabel = if (benefitsManuallyEdited) "Custom Edited Benefits" else benefitsProfile.officialSourceLabel
+                            )
+                            onBenefitProfilePrepared(finalBenefits.toJson())
 
                             val limit = creditLimitText.toDoubleOrNull()
                             if (isEdit && existingCard != null) {
@@ -1474,6 +1694,7 @@ fun PayNowReturnConfirmDialog(
     amount: Double,
     app: PaymentApp,
     onSuccessful: () -> Unit,
+    onProcessing: () -> Unit = {},
     onFailed: () -> Unit,
     onLater: () -> Unit
 ) {
@@ -1494,7 +1715,7 @@ fun PayNowReturnConfirmDialog(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "CardPay never marks bills paid automatically. Confirm whether the payment succeeded in ${app.displayName}.",
+                    text = "If your credit card bank SMS hasn't arrived yet, mark it Processing and CardPay will auto-confirm it when the bank alert arrives.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1515,6 +1736,18 @@ fun PayNowReturnConfirmDialog(
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Payment Successful", fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = onProcessing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("confirm_payment_processing_btn"),
+                    border = BorderStroke(1.dp, ext.partial),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.partial),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Processing (Wait for Bank SMS)", fontWeight = FontWeight.SemiBold)
                 }
                 OutlinedButton(
                     onClick = onFailed,

@@ -8,8 +8,10 @@ import com.example.data.local.dao.BillWithDetails
 import com.example.data.local.dao.CardWithBills
 import com.example.data.local.entity.CreditCardEntity
 import com.example.data.local.entity.PaymentTransactionEntity
+import com.example.data.local.entity.QrScanHistoryEntity
 import com.example.data.preferences.AppSettingsState
 import com.example.data.preferences.DetectedAlertDraft
+import com.example.data.preferences.NotificationActivityEntry
 import com.example.data.preferences.PendingPayNowSession
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.CardPayRepository
@@ -19,6 +21,15 @@ import com.example.data.security.BackupSnapshot
 import com.example.data.security.EncryptedBackupManager
 import com.example.domain.audio.PaymentSoundEffect
 import com.example.domain.logic.ParsedMessageType
+import com.example.domain.merchant.BestCardRecommendationEngine
+import com.example.domain.merchant.LocalOnlyMerchantVerificationProvider
+import com.example.domain.merchant.MccMapping
+import com.example.domain.merchant.MerchantIdentificationReport
+import com.example.domain.merchant.MerchantSpendCategory
+import com.example.domain.merchant.MerchantVerificationService
+import com.example.domain.merchant.UpiQrErrorCode
+import com.example.domain.merchant.UpiQrParseOutcome
+import com.example.domain.merchant.UpiQrParser
 import com.example.domain.model.BillStatus
 import com.example.domain.model.PaymentApp
 import com.example.domain.model.ReminderMilestone
@@ -89,16 +100,56 @@ sealed interface UiEvent {
     data class PlaySound(val effect: PaymentSoundEffect) : UiEvent
 }
 
+sealed interface MerchantScannerUiState {
+    data object Idle : MerchantScannerUiState
+    data object Decoding : MerchantScannerUiState
+    data class Error(
+        val message: String,
+        val errorCode: UpiQrErrorCode? = null
+    ) : MerchantScannerUiState
+
+    data class Result(val report: MerchantIdentificationReport) : MerchantScannerUiState
+}
+
 class CardPayViewModel(
     private val repository: CardPayRepository,
     private val preferencesRepository: UserPreferencesRepository,
-    private val backupManager: EncryptedBackupManager
+    private val backupManager: EncryptedBackupManager,
+    private val merchantVerificationService: MerchantVerificationService = LocalOnlyMerchantVerificationProvider()
 ) : ViewModel() {
 
     private val _selectedMonth = MutableStateFlow(Formatters.toYearMonth(System.currentTimeMillis()))
     private val _hasLocalVault = MutableStateFlow(backupManager.hasLocalEncryptedVault())
     private val _events = MutableSharedFlow<UiEvent>()
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
+
+    val merchantVerificationProviderName: String
+        get() = merchantVerificationService.providerName
+
+    private val _scannerState = MutableStateFlow<MerchantScannerUiState>(MerchantScannerUiState.Idle)
+    val scannerState: StateFlow<MerchantScannerUiState> = _scannerState.asStateFlow()
+
+    val mccMappings: StateFlow<List<MccMapping>> = repository.observeAllMccMappings()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    val qrScanHistory: StateFlow<List<QrScanHistoryEntity>> = repository.observeQrScanHistory()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    val notificationActivity: StateFlow<List<NotificationActivityEntry>> =
+        preferencesRepository.notificationActivityFlow
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList()
+            )
 
     // Triggers confirmation form pre-filled after returning from external payment app
     private val _confirmSuccessDraft = MutableStateFlow<PendingPayNowSession?>(null)
@@ -183,7 +234,114 @@ class CardPayViewModel(
     init {
         viewModelScope.launch {
             repository.seedSampleDataIfEmpty()
+            repository.seedMccCatalogIfEmpty()
             repository.refreshAllBillStatuses()
+        }
+    }
+
+    fun setScannerDecoding() {
+        _scannerState.value = MerchantScannerUiState.Decoding
+    }
+
+    fun setScannerError(message: String, errorCode: UpiQrErrorCode? = null) {
+        _scannerState.value = MerchantScannerUiState.Error(message = message, errorCode = errorCode)
+    }
+
+    fun clearScannerState() {
+        _scannerState.value = MerchantScannerUiState.Idle
+    }
+
+    fun processScannedQrPayload(
+        rawPayload: String,
+        saveToHistory: Boolean = true,
+        onParsedSuccess: (() -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            _scannerState.value = MerchantScannerUiState.Decoding
+            when (val parsed = UpiQrParser.parse(rawPayload)) {
+                is UpiQrParseOutcome.Invalid -> {
+                    _scannerState.value = MerchantScannerUiState.Error(
+                        message = parsed.message,
+                        errorCode = parsed.errorCode
+                    )
+                }
+                is UpiQrParseOutcome.Success -> {
+                    val catalog = repository.getMccCatalogMapOnce()
+                    val verificationResult = merchantVerificationService.verifyMerchant(parsed.payload)
+                    val cards = repository.getAllCardsOnce()
+                    val report = BestCardRecommendationEngine.buildReport(
+                        payload = parsed.payload,
+                        mccCatalog = catalog,
+                        verificationResult = verificationResult,
+                        savedCards = cards
+                    )
+                    if (saveToHistory) {
+                        repository.saveQrScanHistory(report)
+                    }
+                    _scannerState.value = MerchantScannerUiState.Result(report)
+                    onParsedSuccess?.invoke()
+                }
+            }
+        }
+    }
+
+    fun reopenScanHistoryItem(
+        item: QrScanHistoryEntity,
+        onReady: () -> Unit
+    ) {
+        processScannedQrPayload(
+            rawPayload = item.rawPayload,
+            saveToHistory = false,
+            onParsedSuccess = onReady
+        )
+    }
+
+    fun upsertMccMapping(
+        code: String,
+        categoryName: String,
+        spendCategory: MerchantSpendCategory,
+        onComplete: (Boolean) -> Unit
+    ) {
+        viewModelScope.launch {
+            repository.upsertMccMapping(code, categoryName, spendCategory).fold(
+                onSuccess = {
+                    _events.emit(UiEvent.ShowMessage("MCC $code saved."))
+                    // Refresh active scan result if it matches the updated MCC
+                    val active = _scannerState.value
+                    if (active is MerchantScannerUiState.Result) {
+                        processScannedQrPayload(
+                            rawPayload = active.report.payload.rawPayload,
+                            saveToHistory = false
+                        )
+                    }
+                    onComplete(true)
+                },
+                onFailure = { e ->
+                    _events.emit(UiEvent.ShowMessage(e.message ?: "Unable to save MCC mapping."))
+                    onComplete(false)
+                }
+            )
+        }
+    }
+
+    fun deleteMccMapping(code: String) {
+        viewModelScope.launch {
+            repository.deleteMccMapping(code)
+            _events.emit(UiEvent.ShowMessage("MCC $code removed."))
+        }
+    }
+
+    fun deleteQrScanHistoryItem(scanId: Long) {
+        viewModelScope.launch {
+            repository.deleteQrScanHistoryItem(scanId)
+            _events.emit(UiEvent.ShowMessage("Scan history entry deleted."))
+        }
+    }
+
+    fun clearQrScanHistory() {
+        viewModelScope.launch {
+            repository.clearQrScanHistory()
+            _events.emit(UiEvent.ShowMessage("Scan history cleared."))
         }
     }
 
@@ -300,6 +458,26 @@ class CardPayViewModel(
         }
     }
 
+    fun onConfirmPayNowProcessing(session: PendingPayNowSession) {
+        viewModelScope.launch {
+            preferencesRepository.clearPendingPayNowSession()
+            repository.recordPayment(
+                billId = session.billId,
+                amount = session.remainingAmount,
+                paymentApp = session.selectedApp,
+                transactionReference = "",
+                paymentDate = System.currentTimeMillis(),
+                paymentStatus = TransactionStatus.PENDING,
+                screenshotUriOrPath = null,
+                notes = "Processing via ${session.selectedApp.displayName} • Awaiting bank SMS"
+            )
+            _events.emit(UiEvent.PlaySound(PaymentSoundEffect.PARTIAL_PAYMENT))
+            _events.emit(
+                UiEvent.ShowMessage("Marked as Processing — will auto-confirm when bank SMS arrives.")
+            )
+        }
+    }
+
     fun onConfirmPayNowLater() {
         viewModelScope.launch {
             preferencesRepository.clearPendingPayNowSession()
@@ -324,6 +502,7 @@ class CardPayViewModel(
         dueDayOfMonth: Int? = null,
         dueDayRangeStart: Int? = null,
         dueDayRangeEnd: Int? = null,
+        benefitProfileJson: String? = null,
         onComplete: (Boolean) -> Unit
     ) {
         viewModelScope.launch {
@@ -343,7 +522,8 @@ class CardPayViewModel(
                 billGenDayRangeEnd = billGenDayRangeEnd,
                 dueDayOfMonth = dueDayOfMonth,
                 dueDayRangeStart = dueDayRangeStart,
-                dueDayRangeEnd = dueDayRangeEnd
+                dueDayRangeEnd = dueDayRangeEnd,
+                benefitProfileJson = benefitProfileJson
             )) {
                 is SaveCardOutcome.Success -> {
                     _selectedMonth.value = billingMonth
@@ -371,6 +551,7 @@ class CardPayViewModel(
         dueDayOfMonth: Int? = null,
         dueDayRangeStart: Int? = null,
         dueDayRangeEnd: Int? = null,
+        benefitProfileJson: String? = null,
         onComplete: (Boolean) -> Unit
     ) {
         viewModelScope.launch {
@@ -386,7 +567,8 @@ class CardPayViewModel(
                 billGenDayRangeEnd = billGenDayRangeEnd,
                 dueDayOfMonth = dueDayOfMonth,
                 dueDayRangeStart = dueDayRangeStart,
-                dueDayRangeEnd = dueDayRangeEnd
+                dueDayRangeEnd = dueDayRangeEnd,
+                benefitProfileJson = benefitProfileJson
             )) {
                 is SaveCardOutcome.Success -> {
                     _events.emit(UiEvent.ShowMessage("Card updated."))
@@ -527,10 +709,54 @@ class CardPayViewModel(
         }
     }
 
+    fun confirmPendingTransaction(tx: PaymentTransactionEntity) {
+        viewModelScope.launch {
+            val updatedBill = repository.updateTransactionStatus(
+                transactionId = tx.transactionId,
+                billId = tx.billId,
+                newStatus = TransactionStatus.SUCCESSFUL
+            )
+            if (updatedBill != null) {
+                val sound = if (updatedBill.paymentStatus == BillStatus.PAID) {
+                    PaymentSoundEffect.FULL_PAYMENT
+                } else {
+                    PaymentSoundEffect.PARTIAL_PAYMENT
+                }
+                _events.emit(UiEvent.PlaySound(sound))
+                _events.emit(
+                    UiEvent.ShowMessage(
+                        "Payment confirmed! Remaining bill: ${Formatters.formatInr(updatedBill.remainingAmount)}"
+                    )
+                )
+            }
+        }
+    }
+
+    fun markPendingTransactionFailed(tx: PaymentTransactionEntity) {
+        viewModelScope.launch {
+            val updatedBill = repository.updateTransactionStatus(
+                transactionId = tx.transactionId,
+                billId = tx.billId,
+                newStatus = TransactionStatus.FAILED
+            )
+            if (updatedBill != null) {
+                _events.emit(UiEvent.PlaySound(PaymentSoundEffect.PAYMENT_FAILED))
+                _events.emit(UiEvent.ShowMessage("Payment marked failed. Bill remains pending."))
+            }
+        }
+    }
+
     fun deleteTransaction(tx: PaymentTransactionEntity) {
         viewModelScope.launch {
             repository.deleteTransaction(tx.transactionId, tx.billId)
             _events.emit(UiEvent.ShowMessage("Transaction deleted and bill balance recalculated."))
+        }
+    }
+
+    fun clearNotificationActivityLog() {
+        viewModelScope.launch {
+            preferencesRepository.clearNotificationActivityLog()
+            _events.emit(UiEvent.ShowMessage("Notification activity log cleared."))
         }
     }
 
@@ -670,6 +896,12 @@ class CardPayViewModel(
     fun setSoundEffectsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setSoundEffectsEnabled(enabled)
+        }
+    }
+
+    fun setAutoRecordPaymentsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setAutoRecordPaymentsEnabled(enabled)
         }
     }
 

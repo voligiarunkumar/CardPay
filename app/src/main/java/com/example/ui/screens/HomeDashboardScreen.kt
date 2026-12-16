@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -79,6 +80,7 @@ fun HomeDashboardScreen(
     onAddPaymentClick: (BillWithDetails) -> Unit,
     onAddCardClick: () -> Unit,
     onImportAlertClick: () -> Unit,
+    onScanQrClick: () -> Unit = {},
     onApplyDetectedAlert: (com.example.data.preferences.DetectedAlertDraft) -> Unit,
     onDismissDetectedAlert: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -184,6 +186,34 @@ fun HomeDashboardScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Add Card", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
+                        }
+
+                        // Quick Shortcut: Merchant UPI QR Scanner & Best Card Advisor
+                        Button(
+                            onClick = onScanQrClick,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("dashboard_scan_qr_btn"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ext.paid,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCodeScanner,
+                                contentDescription = "Scan Merchant QR",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Scan Merchant QR • Best Card Advisor",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
                         }
 
                         // Billing Month Switcher

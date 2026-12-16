@@ -26,10 +26,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -62,7 +65,10 @@ import com.example.data.local.dao.BillWithDetails
 import com.example.data.local.dao.CardWithBills
 import com.example.data.local.entity.CreditCardEntity
 import com.example.data.local.entity.PaymentTransactionEntity
+import com.example.domain.merchant.CardBenefitProfile
+import com.example.domain.merchant.OfficialCardBenefitsCatalog
 import com.example.domain.model.BillStatus
+import com.example.domain.model.TransactionStatus
 import com.example.domain.util.Formatters
 import com.example.ui.components.BillStatusBadge
 import com.example.ui.components.CardColorGradients
@@ -82,6 +88,8 @@ fun CardDetailScreen(
     onAddPaymentClick: (BillWithDetails) -> Unit,
     onAddMonthlyStatementClick: (CreditCardEntity) -> Unit,
     onEditDueScheduleClick: (CreditCardEntity) -> Unit,
+    onConfirmPendingTransaction: (PaymentTransactionEntity) -> Unit = {},
+    onMarkPendingTransactionFailed: (PaymentTransactionEntity) -> Unit = {},
     onDeleteTransaction: (PaymentTransactionEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -255,6 +263,84 @@ fun CardDetailScreen(
                     }
                 }
 
+                // Stored Card Benefits & Rewards Summary (for QR Best-Card Advisor)
+                item {
+                    val benefits = remember(card.benefitProfileJson, card.bankName, card.cardName) {
+                        CardBenefitProfile.fromJson(card.benefitProfileJson)
+                            ?: OfficialCardBenefitsCatalog.resolveDefault(card.bankName, card.cardName)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("detail_card_benefits_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Stars,
+                                        contentDescription = "Card benefits",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Stored Card Benefits",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                if (benefits.isRupayUpiEnabled) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = ext.paidContainer
+                                    ) {
+                                        Text(
+                                            text = "RuPay UPI",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ext.paid,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = benefits.benefitSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            val topRates = benefits.categoryRates.entries
+                                .sortedByDescending { it.value }
+                                .take(4)
+                                .joinToString(" • ") { "${it.key.label} ${it.value}%" }
+                            Text(
+                                text = "Base ${benefits.baseRewardRatePercent}%" +
+                                    (if (topRates.isNotBlank()) " • $topRates" else ""),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Source: ${benefits.officialSourceLabel} (editable via My Cards > Edit)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
                 // Separate Monthly Statement Tabs
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -371,6 +457,36 @@ fun CardDetailScreen(
                                     )
                                 }
 
+                                val pendingTxs = b.transactions.filter { it.paymentStatus == TransactionStatus.PENDING }
+                                if (pendingTxs.isNotEmpty()) {
+                                    val pendingTotal = pendingTxs.sumOf { it.paymentAmount }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = ext.partialContainer,
+                                        border = BorderStroke(1.dp, ext.partial.copy(alpha = 0.35f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Schedule,
+                                                contentDescription = "Processing payment",
+                                                tint = ext.partial,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Processing ${Formatters.formatInr(pendingTotal)} • Will auto-confirm when bank SMS arrives (or confirm below).",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = ext.partial,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -438,6 +554,8 @@ fun CardDetailScreen(
                         ) { tx ->
                             StatementTransactionRow(
                                 tx = tx,
+                                onConfirmPending = { onConfirmPendingTransaction(tx) },
+                                onMarkFailed = { onMarkPendingTransactionFailed(tx) },
                                 onViewScreenshot = { path -> viewerScreenshotPath = path },
                                 onDelete = { onDeleteTransaction(tx) }
                             )
@@ -456,81 +574,136 @@ fun CardDetailScreen(
 @Composable
 private fun StatementTransactionRow(
     tx: PaymentTransactionEntity,
+    onConfirmPending: () -> Unit,
+    onMarkFailed: () -> Unit,
     onViewScreenshot: (String) -> Unit,
     onDelete: () -> Unit
 ) {
+    val ext = LocalCardPayColors.current
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (tx.paymentStatus == TransactionStatus.PENDING) {
+                ext.partial.copy(alpha = 0.5f)
+            } else {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+            }
+        )
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(Color(tx.paymentApp.brandColorHex))
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = tx.paymentApp.displayName,
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        TransactionStatusBadge(status = tx.paymentStatus)
-                    }
-                    Text(
-                        text = Formatters.formatDate(tx.paymentDate) +
-                            if (tx.transactionReference.isNotBlank()) " • Ref: ${tx.transactionReference}" else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(Color(tx.paymentApp.brandColorHex))
                     )
-                    if (tx.notes.isNotBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = tx.paymentApp.displayName,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            TransactionStatusBadge(status = tx.paymentStatus)
+                        }
                         Text(
-                            text = tx.notes,
+                            text = Formatters.formatDate(tx.paymentDate) +
+                                if (tx.transactionReference.isNotBlank()) " • Ref: ${tx.transactionReference}" else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (tx.notes.isNotBlank()) {
+                            Text(
+                                text = tx.notes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = Formatters.formatInr(tx.paymentAmount),
+                        style = AmountInlineStyle.copy(fontFamily = JetBrainsMono),
+                        color = when (tx.paymentStatus) {
+                            TransactionStatus.SUCCESSFUL -> ext.paid
+                            TransactionStatus.PENDING -> ext.partial
+                            TransactionStatus.FAILED -> ext.overdue
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (!tx.screenshotPath.isNullOrBlank()) {
+                        IconButton(onClick = { onViewScreenshot(tx.screenshotPath) }) {
+                            Icon(
+                                imageVector = Icons.Default.Image,
+                                contentDescription = "View receipt screenshot",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "Delete transaction",
+                            tint = MaterialTheme.colorScheme.error
                         )
                     }
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = Formatters.formatInr(tx.paymentAmount),
-                    style = AmountInlineStyle.copy(fontFamily = JetBrainsMono),
-                    fontWeight = FontWeight.Bold
-                )
-                if (!tx.screenshotPath.isNullOrBlank()) {
-                    IconButton(onClick = { onViewScreenshot(tx.screenshotPath) }) {
-                        Icon(
-                            imageVector = Icons.Default.Image,
-                            contentDescription = "View receipt screenshot",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+            if (tx.paymentStatus == TransactionStatus.PENDING) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onConfirmPending,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("confirm_pending_tx_${tx.transactionId}"),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ext.paid),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Confirm Paid", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = "Delete transaction",
-                        tint = MaterialTheme.colorScheme.error
-                    )
+                    OutlinedButton(
+                        onClick = onMarkFailed,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("fail_pending_tx_${tx.transactionId}"),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ext.overdue),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.overdue),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Mark Failed", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
         }

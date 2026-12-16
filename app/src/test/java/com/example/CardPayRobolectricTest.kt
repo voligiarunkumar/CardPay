@@ -12,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -777,5 +778,39 @@ class CardPayRobolectricTest {
         composeRule.onNodeWithText("Bill Gen 4th every month", substring = true, useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("detail_edit_due_schedule_btn", useUnmergedTree = true).assertIsDisplayed()
         assertTrue(firstRes.cardId != addRes.cardId)
+    }
+
+    @Test
+    fun `launch animation shows CardPay wordmark without logo and finishes cleanly`() {
+        val visibleState = androidx.compose.runtime.mutableStateOf(true)
+        var finished = false
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            CardPayTheme {
+                com.example.ui.components.CardPayLaunchOverlay(
+                    visible = visibleState.value,
+                    onFinished = {
+                        finished = true
+                        visibleState.value = false
+                    },
+                    holdDurationMillis = 1500L
+                )
+            }
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.mainClock.advanceTimeBy(900L)
+        composeRule.mainClock.advanceTimeByFrame()
+
+        composeRule.onNodeWithTag("launch_animation_overlay").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("CardPay").assertIsDisplayed()
+        composeRule.onNodeWithTag("launch_brand_wordmark", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("launch_brand_tagline", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tap dismisses immediately and triggers finish callback
+        composeRule.onNodeWithTag("launch_animation_overlay").performClick()
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        assertTrue(finished)
     }
 }

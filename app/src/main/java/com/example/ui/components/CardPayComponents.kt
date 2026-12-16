@@ -114,22 +114,35 @@ fun BillStatusBadge(
 @Composable
 fun TransactionStatusBadge(status: TransactionStatus) {
     val ext = LocalCardPayColors.current
-    val (bg, fg) = when (status) {
-        TransactionStatus.SUCCESSFUL -> ext.paidContainer to ext.paid
-        TransactionStatus.FAILED -> ext.overdueContainer to ext.overdue
-        TransactionStatus.PENDING -> ext.partialContainer to ext.partial
+    val (bg, fg, label) = when (status) {
+        TransactionStatus.SUCCESSFUL -> Triple(ext.paidContainer, ext.paid, status.label)
+        TransactionStatus.FAILED -> Triple(ext.overdueContainer, ext.overdue, status.label)
+        TransactionStatus.PENDING -> Triple(ext.partialContainer, ext.partial, "Processing")
     }
     Surface(
         shape = RoundedCornerShape(50),
         color = bg
     ) {
-        Text(
-            text = status.label,
-            style = MaterialTheme.typography.labelSmall,
-            color = fg,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            if (status == TransactionStatus.PENDING) {
+                Icon(
+                    imageVector = Icons.Default.Schedule,
+                    contentDescription = "Processing",
+                    tint = fg,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = fg,
+                fontWeight = FontWeight.Bold
+            )
+        }
     }
 }
 
@@ -395,6 +408,39 @@ fun CreditCardBillCard(
                             appBreakdown.forEach { (app, total) ->
                                 PaymentAppBreakdownChip(app = app, amount = total)
                             }
+                        }
+                    }
+                }
+
+                val pendingTxs = billWithDetails.transactions.filter { it.paymentStatus == TransactionStatus.PENDING }
+                if (pendingTxs.isNotEmpty() && bill.paymentStatus != BillStatus.PAID) {
+                    val totalProcessing = pendingTxs.sumOf { it.paymentAmount }
+                    val latestPending = pendingTxs.maxByOrNull { it.paymentDate }!!
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = ext.partialContainer,
+                        border = BorderStroke(1.dp, ext.partial.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("card_processing_payment_banner_${bill.billId}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = "Payment processing",
+                                tint = ext.partial,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Processing ${Formatters.formatInr(totalProcessing)} via ${latestPending.paymentApp.displayName} • Awaiting bank SMS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.partial,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }

@@ -83,9 +83,10 @@ fun ImportStatementDialog(
     val ext = LocalCardPayColors.current
 
     var rawText by remember { mutableStateOf(initialText) }
-    val parsed = remember(rawText, cards) {
-        StatementTextParser.parse(rawText, cards)
+    val classified = remember(rawText, cards) {
+        if (rawText.trim().length >= 8) StatementTextParser.classify(rawText, cards) else null
     }
+    val parsed = classified?.parsed
 
     var selectedCardId by remember(cards) {
         mutableLongStateOf(cards.firstOrNull()?.cardId ?: 0L)
@@ -227,11 +228,7 @@ fun ImportStatementDialog(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = if (parsed.messageType == ParsedMessageType.BILL_STATEMENT) {
-                                    "Detected: Monthly Statement Bill"
-                                } else {
-                                    "Detected: Payment Confirmation"
-                                },
+                                text = "Detected: ${parsed.classification.label}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = ext.paid,
                                 fontWeight = FontWeight.Bold
@@ -240,6 +237,31 @@ fun ImportStatementDialog(
                                 text = "Card: ${parsed.detectedBank ?: "Unknown"} •••• ${parsed.lastFourDigits ?: "????"}" +
                                     (parsed.amount?.let { " • ${Formatters.formatInr(it)}" } ?: ""),
                                 style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                } else if (classified != null && rawText.trim().length >= 10) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ext.partialContainer,
+                        border = BorderStroke(1.dp, ext.partial.copy(alpha = 0.4f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = classified.classification.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ext.partial,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${classified.reason}. Not auto-imported as a credit card bill.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }

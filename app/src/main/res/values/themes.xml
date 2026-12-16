@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.CardPay" parent="android:Theme.DeviceDefault.NoActionBar" />
+    <style name="Theme.CardPay" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/cardpay_launch_navy</item>
+    </style>
+    <color name="cardpay_launch_navy">#071326</color>
 </resources>

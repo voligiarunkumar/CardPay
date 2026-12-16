@@ -8,16 +8,25 @@ import com.example.data.local.dao.BillWithDetails
 import com.example.data.local.dao.CardWithBills
 import com.example.data.local.entity.CreditCardBillEntity
 import com.example.data.local.entity.CreditCardEntity
+import com.example.data.local.entity.MccReferenceEntity
 import com.example.data.local.entity.PaymentTransactionEntity
+import com.example.data.local.entity.QrScanHistoryEntity
 import com.example.domain.logic.BillingCalculator
 import com.example.domain.logic.CardValidationResult
 import com.example.domain.logic.PaymentValidationResult
 import com.example.domain.logic.TransactionSummaryInput
+import com.example.domain.merchant.MccCatalog
+import com.example.domain.merchant.MccLookupResult
+import com.example.domain.merchant.MccMapping
+import com.example.domain.merchant.MerchantIdentificationReport
+import com.example.domain.merchant.MerchantSpendCategory
+import com.example.domain.merchant.OfficialCardBenefitsCatalog
 import com.example.domain.model.BillStatus
 import com.example.domain.model.PaymentApp
 import com.example.domain.model.TransactionStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -33,6 +42,37 @@ sealed interface RecordPaymentOutcome {
 sealed interface SaveCardOutcome {
     data class Success(val cardId: Long, val billId: Long?) : SaveCardOutcome
     data class Error(val message: String) : SaveCardOutcome
+}
+
+sealed interface AutoRecordPaymentOutcome {
+    data class Recorded(
+        val transactionId: Long,
+        val updatedBill: CreditCardBillEntity,
+        val card: CreditCardEntity,
+        val paymentApp: PaymentApp,
+        val amount: Double,
+        val status: TransactionStatus
+    ) : AutoRecordPaymentOutcome
+
+    data class SettledPending(
+        val transactionId: Long,
+        val updatedBill: CreditCardBillEntity,
+        val card: CreditCardEntity,
+        val paymentApp: PaymentApp,
+        val amount: Double,
+        val status: TransactionStatus
+    ) : AutoRecordPaymentOutcome
+
+    data class EnrichedExisting(
+        val transactionId: Long,
+        val updatedBill: CreditCardBillEntity,
+        val card: CreditCardEntity,
+        val paymentApp: PaymentApp,
+        val amount: Double
+    ) : AutoRecordPaymentOutcome
+
+    data class DuplicateSkipped(val reason: String) : AutoRecordPaymentOutcome
+    data class Ignored(val reason: String) : AutoRecordPaymentOutcome
 }
 
 class CardPayRepository(
@@ -58,6 +98,112 @@ class CardPayRepository(
     suspend fun getAllBillsOnce(): List<CreditCardBillEntity> = dao.getAllBillsOnce()
 
     suspend fun getAllTransactionsOnce(): List<PaymentTransactionEntity> = dao.getAllTransactionsOnce()
+
+    fun observeAllMccMappings(): Flow<List<MccMapping>> =
+        dao.observeAllMccReferences().map { list ->
+            list.map {
+                MccMapping(
+                    code = it.mccCode,
+                    categoryName = it.categoryName,
+                    spendCategory = MerchantSpendCategory.fromKey(it.spendCategoryKey),
+                    isCustom = it.isCustom
+                )
+            }
+        }
+
+    suspend fun getMccCatalogMapOnce(): Map<String, MccMapping> {
+        seedMccCatalogIfEmpty()
+        return dao.getAllMccReferencesOnce().associate { entity ->
+            entity.mccCode to MccMapping(
+                code = entity.mccCode,
+                categoryName = entity.categoryName,
+                spendCategory = MerchantSpendCategory.fromKey(entity.spendCategoryKey),
+                isCustom = entity.isCustom
+            )
+        }
+    }
+
+    suspend fun seedMccCatalogIfEmpty() {
+        if (dao.getMccCount() > 0) return
+        val now = System.currentTimeMillis()
+        dao.upsertMccReferences(
+            MccCatalog.defaultMappings.map { mapping ->
+                MccReferenceEntity(
+                    mccCode = mapping.code,
+                    categoryName = mapping.categoryName,
+                    spendCategoryKey = mapping.spendCategory.name,
+                    isCustom = false,
+                    updatedAt = now
+                )
+            }
+        )
+    }
+
+    suspend fun upsertMccMapping(
+        code: String,
+        categoryName: String,
+        spendCategory: MerchantSpendCategory
+    ): Result<Unit> {
+        val cleanCode = code.trim()
+        val cleanName = categoryName.trim()
+        if (!cleanCode.matches(Regex("""^\d{4}$""")) || cleanCode == "0000") {
+            return Result.failure(IllegalArgumentException("MCC must be a valid 4-digit numeric code (not 0000)."))
+        }
+        if (cleanName.length < 2) {
+            return Result.failure(IllegalArgumentException("Enter a descriptive category name."))
+        }
+        dao.upsertMccReference(
+            MccReferenceEntity(
+                mccCode = cleanCode,
+                categoryName = cleanName.take(100),
+                spendCategoryKey = spendCategory.name,
+                isCustom = true,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        return Result.success(Unit)
+    }
+
+    suspend fun deleteMccMapping(code: String) {
+        dao.deleteMccReference(code.trim())
+    }
+
+    fun observeQrScanHistory(): Flow<List<QrScanHistoryEntity>> = dao.observeQrScanHistory()
+
+    suspend fun getQrScanHistoryOnce(): List<QrScanHistoryEntity> = dao.getQrScanHistoryOnce()
+
+    suspend fun saveQrScanHistory(report: MerchantIdentificationReport): Long {
+        val resolvedCategoryName = when (val mcc = report.mccLookup) {
+            is MccLookupResult.Matched -> mcc.mapping.categoryName
+            is MccLookupResult.UnknownCode -> "Unknown MCC (${mcc.code})"
+            MccLookupResult.PersonalUnclassifiedZero -> "Personal / Unclassified (0000)"
+            MccLookupResult.MissingInQr -> "Not Provided in QR"
+        }
+        return dao.insertQrScanHistory(
+            QrScanHistoryEntity(
+                rawPayload = report.payload.rawPayload,
+                payeeVpa = report.payload.payeeVpa,
+                payeeName = report.payload.payeeName,
+                mccCode = report.payload.merchantCategoryCode ?: report.payload.rawMerchantCategoryCode,
+                resolvedCategoryName = resolvedCategoryName,
+                merchantId = report.payload.merchantId,
+                merchantStoreId = report.payload.merchantStoreId,
+                amount = report.payload.amount,
+                currency = report.payload.currency,
+                qrCodeTypeKey = report.payload.qrCodeType.name,
+                identificationStatusKey = report.identificationStatus.name,
+                scannedAt = report.scannedAtMillis
+            )
+        )
+    }
+
+    suspend fun deleteQrScanHistoryItem(scanId: Long) {
+        dao.deleteQrScanHistoryById(scanId)
+    }
+
+    suspend fun clearQrScanHistory() {
+        dao.clearQrScanHistory()
+    }
 
     suspend fun seedSampleDataIfEmpty(nowMillis: Long = System.currentTimeMillis()) {
         if (dao.getCardCount() > 0) return
@@ -100,6 +246,7 @@ class CardPayRepository(
                     cardColorIndex = 0,
                     billGenDayOfMonth = 2,
                     dueDayOfMonth = 20,
+                    benefitProfileJson = OfficialCardBenefitsCatalog.resolveDefault("HDFC Bank", "Regalia Gold").toJson(),
                     createdAt = nowMillis - 40_000L
                 )
             )
@@ -178,6 +325,7 @@ class CardPayRepository(
                     billGenDayRangeEnd = 7,
                     dueDayRangeStart = 18,
                     dueDayRangeEnd = 22,
+                    benefitProfileJson = OfficialCardBenefitsCatalog.resolveDefault("SBI Card", "SimplyCLICK").toJson(),
                     createdAt = nowMillis - 30_000L
                 )
             )
@@ -229,6 +377,7 @@ class CardPayRepository(
                     billGenDayRangeEnd = 9,
                     dueDayRangeStart = 24,
                     dueDayRangeEnd = 27,
+                    benefitProfileJson = OfficialCardBenefitsCatalog.resolveDefault("ICICI Bank", "Amazon Pay ICICI").toJson(),
                     createdAt = nowMillis - 20_000L
                 )
             )
@@ -266,6 +415,7 @@ class CardPayRepository(
                     cardColorIndex = 3,
                     billGenDayOfMonth = 1,
                     dueDayOfMonth = 15,
+                    benefitProfileJson = OfficialCardBenefitsCatalog.resolveDefault("Axis Bank", "Ace Credit Card").toJson(),
                     createdAt = nowMillis - 10_000L
                 )
             )
@@ -300,6 +450,7 @@ class CardPayRepository(
         dueDayOfMonth: Int? = null,
         dueDayRangeStart: Int? = null,
         dueDayRangeEnd: Int? = null,
+        benefitProfileJson: String? = null,
         nowMillis: Long = System.currentTimeMillis()
     ): SaveCardOutcome {
         val validation = BillingCalculator.validateCardInput(bankName, cardName, lastFourDigits)
@@ -333,6 +484,8 @@ class CardPayRepository(
         val cleanExactDay = dueDayOfMonth?.coerceIn(1, 31)
         val cleanStart = if (cleanExactDay == null) dueDayRangeStart?.coerceIn(1, 31) else null
         val cleanEnd = if (cleanExactDay == null) dueDayRangeEnd?.coerceIn(1, 31) else null
+        val resolvedBenefitJson = benefitProfileJson?.takeIf { it.isNotBlank() }
+            ?: OfficialCardBenefitsCatalog.resolveDefault(bankName, cardName).toJson()
 
         return database.withTransaction {
             val cardId = dao.insertCard(
@@ -348,6 +501,7 @@ class CardPayRepository(
                     dueDayOfMonth = cleanExactDay,
                     dueDayRangeStart = cleanStart,
                     dueDayRangeEnd = cleanEnd,
+                    benefitProfileJson = resolvedBenefitJson,
                     createdAt = nowMillis
                 )
             )
@@ -382,7 +536,8 @@ class CardPayRepository(
         billGenDayRangeEnd: Int? = null,
         dueDayOfMonth: Int? = null,
         dueDayRangeStart: Int? = null,
-        dueDayRangeEnd: Int? = null
+        dueDayRangeEnd: Int? = null,
+        benefitProfileJson: String? = null
     ): SaveCardOutcome {
         val validation = BillingCalculator.validateCardInput(bankName, cardName, lastFourDigits)
         if (validation is CardValidationResult.Invalid) {
@@ -414,6 +569,9 @@ class CardPayRepository(
         val cleanExactDay = dueDayOfMonth?.coerceIn(1, 31)
         val cleanStart = if (cleanExactDay == null) dueDayRangeStart?.coerceIn(1, 31) else null
         val cleanEnd = if (cleanExactDay == null) dueDayRangeEnd?.coerceIn(1, 31) else null
+        val resolvedBenefitJson = benefitProfileJson?.takeIf { it.isNotBlank() }
+            ?: existing.benefitProfileJson
+            ?: OfficialCardBenefitsCatalog.resolveDefault(bankName, cardName).toJson()
 
         dao.updateCard(
             existing.copy(
@@ -427,7 +585,8 @@ class CardPayRepository(
                 billGenDayRangeEnd = cleanGenEnd,
                 dueDayOfMonth = cleanExactDay,
                 dueDayRangeStart = cleanStart,
-                dueDayRangeEnd = cleanEnd
+                dueDayRangeEnd = cleanEnd,
+                benefitProfileJson = resolvedBenefitJson
             )
         )
         return SaveCardOutcome.Success(cardId = cardId, billId = null)
@@ -592,6 +751,249 @@ class CardPayRepository(
             )
             val updatedBill = recalculateBillInternal(billId, nowMillis) ?: bill
             RecordPaymentOutcome.Success(transactionId = txId, updatedBill = updatedBill)
+        }
+    }
+
+    /**
+     * Automatically records a payment detected from a UPI/bill-pay gateway or official bank alert.
+     * Supports two-stage settlement reconciliation:
+     * 1. Gateway alerts record a PENDING ("Processing • Awaiting Bank SMS") entry immediately.
+     * 2. Delayed bank confirmations arriving within 72 hours upgrade the matching PENDING entry
+     *    in-place to SUCCESSFUL (or FAILED), preserving the original UPI paying app and adding UTR.
+     * 3. Same-status notifications within the deduplication window enrich or skip without double-counting.
+     */
+    suspend fun recordAutoDetectedPayment(
+        cardId: Long,
+        preferredBillId: Long?,
+        billingMonth: String,
+        amount: Double,
+        paymentApp: PaymentApp,
+        transactionReference: String,
+        paymentStatus: TransactionStatus,
+        sourceDescription: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): AutoRecordPaymentOutcome {
+        if (amount <= 0.0 || amount.isNaN() || amount.isInfinite()) {
+            return AutoRecordPaymentOutcome.Ignored("Invalid payment amount.")
+        }
+
+        return database.withTransaction {
+            val card = dao.getCardById(cardId)
+                ?: return@withTransaction AutoRecordPaymentOutcome.Ignored("Card not found.")
+
+            val allBillsForCard = dao.getAllBillsOnce()
+                .filter { it.cardId == cardId }
+                .sortedByDescending { it.billingMonth }
+
+            val targetBill = preferredBillId?.let { id -> allBillsForCard.firstOrNull { it.billId == id } }
+                ?: allBillsForCard.firstOrNull {
+                    it.billingMonth == billingMonth && it.paymentStatus != BillStatus.PAID
+                }
+                ?: allBillsForCard.firstOrNull { it.paymentStatus != BillStatus.PAID }
+                ?: allBillsForCard.firstOrNull { it.billingMonth == billingMonth }
+
+            val targetBillId = targetBill?.billId ?: dao.insertBill(
+                CreditCardBillEntity(
+                    cardId = cardId,
+                    billingMonth = billingMonth,
+                    totalAmount = amount,
+                    minimumDue = amount * 0.05,
+                    statementDate = nowMillis,
+                    dueDate = BillingCalculator.resolveScheduledDueDateMillis(card, nowMillis)
+                        ?: (nowMillis + 15L * 24L * 60L * 60L * 1000L)
+                )
+            )
+
+            val cleanRef = transactionReference.trim()
+            val existingTxs = dao.getTransactionsForBill(targetBillId)
+            val settlementWindowMs = 72L * 60L * 60L * 1000L
+            val dedupeWindowMs = 15L * 60L * 1000L
+            val pendingDedupeWindowMs = 30L * 60L * 1000L
+
+            // Stage 2 Reconciliation: Official bank confirmation (or failure) arrives up to 72 hours
+            // after an immediate gateway PENDING entry — upgrade in-place instead of duplicating.
+            if (paymentStatus == TransactionStatus.SUCCESSFUL || paymentStatus == TransactionStatus.FAILED) {
+                val pendingToSettle = existingTxs
+                    .filter { it.paymentStatus == TransactionStatus.PENDING }
+                    .sortedByDescending { it.paymentDate }
+                    .firstOrNull { tx ->
+                        val withinSettlementWindow = kotlin.math.abs(nowMillis - tx.paymentDate) <= settlementWindowMs
+                        val sameRef = cleanRef.isNotEmpty() && tx.transactionReference.equals(cleanRef, ignoreCase = true)
+                        val sameAmount = kotlin.math.abs(tx.paymentAmount - amount) <= 1.0
+                        sameRef || (withinSettlementWindow && sameAmount)
+                    }
+
+                if (pendingToSettle != null) {
+                    val existingIsGenericApp = pendingToSettle.paymentApp == PaymentApp.OTHER ||
+                        pendingToSettle.paymentApp == PaymentApp.BANK_APP
+                    val incomingIsSpecificApp = paymentApp != PaymentApp.OTHER && paymentApp != PaymentApp.BANK_APP
+                    val preservedApp = if (existingIsGenericApp && incomingIsSpecificApp) {
+                        paymentApp
+                    } else {
+                        pendingToSettle.paymentApp
+                    }
+                    val finalRef = cleanRef.ifBlank { pendingToSettle.transactionReference }
+                    val settledNote = if (paymentStatus == TransactionStatus.SUCCESSFUL) {
+                        "Confirmed by bank ($sourceDescription) • Paid via ${preservedApp.displayName}"
+                    } else {
+                        "Bank reported payment failed ($sourceDescription) • ${preservedApp.displayName}"
+                    }
+                    dao.updateTransaction(
+                        pendingToSettle.copy(
+                            paymentApp = preservedApp,
+                            transactionReference = finalRef,
+                            paymentStatus = paymentStatus,
+                            notes = settledNote
+                        )
+                    )
+                    val refreshedBill = recalculateBillInternal(targetBillId, nowMillis) ?: dao.getBillById(targetBillId)!!
+                    return@withTransaction AutoRecordPaymentOutcome.SettledPending(
+                        transactionId = pendingToSettle.transactionId,
+                        updatedBill = refreshedBill,
+                        card = card,
+                        paymentApp = preservedApp,
+                        amount = pendingToSettle.paymentAmount,
+                        status = paymentStatus
+                    )
+                }
+            }
+
+            // Guard: If a SUCCESSFUL bank confirmation already arrived recently, ignore a late gateway PENDING alert
+            if (paymentStatus == TransactionStatus.PENDING) {
+                val alreadySettled = existingTxs.firstOrNull { tx ->
+                    tx.paymentStatus == TransactionStatus.SUCCESSFUL && (
+                        (cleanRef.isNotEmpty() && tx.transactionReference.equals(cleanRef, ignoreCase = true)) ||
+                            (kotlin.math.abs(tx.paymentAmount - amount) <= 1.0 &&
+                                kotlin.math.abs(nowMillis - tx.paymentDate) <= pendingDedupeWindowMs)
+                        )
+                }
+                if (alreadySettled != null) {
+                    val existingIsGenericApp = alreadySettled.paymentApp == PaymentApp.OTHER ||
+                        alreadySettled.paymentApp == PaymentApp.BANK_APP
+                    val incomingIsSpecificApp = paymentApp != PaymentApp.OTHER && paymentApp != PaymentApp.BANK_APP
+                    if (existingIsGenericApp && incomingIsSpecificApp) {
+                        dao.updateTransaction(
+                            alreadySettled.copy(
+                                paymentApp = paymentApp,
+                                notes = "Confirmed by bank • Paid via ${paymentApp.displayName}"
+                            )
+                        )
+                        val refreshedBill = recalculateBillInternal(targetBillId, nowMillis) ?: dao.getBillById(targetBillId)!!
+                        return@withTransaction AutoRecordPaymentOutcome.EnrichedExisting(
+                            transactionId = alreadySettled.transactionId,
+                            updatedBill = refreshedBill,
+                            card = card,
+                            paymentApp = paymentApp,
+                            amount = alreadySettled.paymentAmount
+                        )
+                    }
+                    return@withTransaction AutoRecordPaymentOutcome.DuplicateSkipped(
+                        "Payment already confirmed by bank."
+                    )
+                }
+            }
+
+            // Same-status deduplication & enrichment
+            val matchingExisting = existingTxs.firstOrNull { tx ->
+                val sameRef = cleanRef.isNotEmpty() && tx.transactionReference.equals(cleanRef, ignoreCase = true)
+                val window = if (paymentStatus == TransactionStatus.PENDING) pendingDedupeWindowMs else dedupeWindowMs
+                val sameAmountAndStatusRecent = tx.paymentStatus == paymentStatus &&
+                    kotlin.math.abs(tx.paymentAmount - amount) < 0.01 &&
+                    kotlin.math.abs(nowMillis - tx.paymentDate) <= window
+                sameRef || sameAmountAndStatusRecent
+            }
+
+            if (matchingExisting != null) {
+                val existingIsGenericApp = matchingExisting.paymentApp == PaymentApp.OTHER ||
+                    matchingExisting.paymentApp == PaymentApp.BANK_APP
+                val incomingIsSpecificApp = paymentApp != PaymentApp.OTHER && paymentApp != PaymentApp.BANK_APP
+                val shouldUpgradeApp = existingIsGenericApp && incomingIsSpecificApp
+                val shouldAddRef = matchingExisting.transactionReference.isBlank() && cleanRef.isNotEmpty()
+
+                if (shouldUpgradeApp || shouldAddRef) {
+                    val upgradedApp = if (shouldUpgradeApp) paymentApp else matchingExisting.paymentApp
+                    val upgradedRef = if (shouldAddRef) cleanRef else matchingExisting.transactionReference
+                    val enrichedNote = when (matchingExisting.paymentStatus) {
+                        TransactionStatus.PENDING -> "Processing via ${upgradedApp.displayName} • Awaiting bank SMS ($sourceDescription)"
+                        TransactionStatus.FAILED -> "Auto-detected failed payment via ${upgradedApp.displayName} ($sourceDescription)"
+                        TransactionStatus.SUCCESSFUL -> "Auto-recorded via ${upgradedApp.displayName} ($sourceDescription)"
+                    }
+                    dao.updateTransaction(
+                        matchingExisting.copy(
+                            paymentApp = upgradedApp,
+                            transactionReference = upgradedRef,
+                            notes = enrichedNote
+                        )
+                    )
+                    val refreshedBill = recalculateBillInternal(targetBillId, nowMillis) ?: dao.getBillById(targetBillId)!!
+                    return@withTransaction AutoRecordPaymentOutcome.EnrichedExisting(
+                        transactionId = matchingExisting.transactionId,
+                        updatedBill = refreshedBill,
+                        card = card,
+                        paymentApp = upgradedApp,
+                        amount = amount
+                    )
+                }
+
+                return@withTransaction AutoRecordPaymentOutcome.DuplicateSkipped(
+                    "Matching payment already recorded."
+                )
+            }
+
+            val note = when (paymentStatus) {
+                TransactionStatus.FAILED -> "Auto-detected failed payment via ${paymentApp.displayName} ($sourceDescription)"
+                TransactionStatus.PENDING -> "Processing via ${paymentApp.displayName} • Awaiting bank SMS ($sourceDescription)"
+                TransactionStatus.SUCCESSFUL -> "Auto-recorded via ${paymentApp.displayName} ($sourceDescription)"
+            }
+
+            val txId = dao.insertTransaction(
+                PaymentTransactionEntity(
+                    billId = targetBillId,
+                    paymentAmount = amount,
+                    paymentApp = paymentApp,
+                    transactionReference = cleanRef,
+                    paymentDate = nowMillis,
+                    paymentStatus = paymentStatus,
+                    screenshotPath = null,
+                    notes = note,
+                    createdAt = nowMillis
+                )
+            )
+            val updatedBill = recalculateBillInternal(targetBillId, nowMillis) ?: dao.getBillById(targetBillId)!!
+            AutoRecordPaymentOutcome.Recorded(
+                transactionId = txId,
+                updatedBill = updatedBill,
+                card = card,
+                paymentApp = paymentApp,
+                amount = amount,
+                status = paymentStatus
+            )
+        }
+    }
+
+    suspend fun updateTransactionStatus(
+        transactionId: Long,
+        billId: Long,
+        newStatus: TransactionStatus,
+        customNote: String? = null,
+        nowMillis: Long = System.currentTimeMillis()
+    ): CreditCardBillEntity? {
+        return database.withTransaction {
+            val existing = dao.getTransactionsForBill(billId)
+                .firstOrNull { it.transactionId == transactionId }
+                ?: return@withTransaction null
+            val updatedNote = customNote ?: when (newStatus) {
+                TransactionStatus.SUCCESSFUL -> "Confirmed paid via ${existing.paymentApp.displayName}"
+                TransactionStatus.FAILED -> "Marked failed (${existing.paymentApp.displayName})"
+                TransactionStatus.PENDING -> "Processing via ${existing.paymentApp.displayName} • Awaiting bank SMS"
+            }
+            dao.updateTransaction(
+                existing.copy(
+                    paymentStatus = newStatus,
+                    notes = updatedNote
+                )
+            )
+            recalculateBillInternal(billId, nowMillis)
         }
     }
 

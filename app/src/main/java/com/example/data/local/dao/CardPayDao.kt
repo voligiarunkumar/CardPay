@@ -10,7 +10,9 @@ import androidx.room.Relation
 import androidx.room.Update
 import com.example.data.local.entity.CreditCardBillEntity
 import com.example.data.local.entity.CreditCardEntity
+import com.example.data.local.entity.MccReferenceEntity
 import com.example.data.local.entity.PaymentTransactionEntity
+import com.example.data.local.entity.QrScanHistoryEntity
 import kotlinx.coroutines.flow.Flow
 
 data class BillWithDetails(
@@ -118,6 +120,9 @@ interface CardPayDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTransaction(tx: PaymentTransactionEntity): Long
 
+    @Update
+    suspend fun updateTransaction(tx: PaymentTransactionEntity)
+
     @Query("DELETE FROM payment_transactions WHERE transactionId = :transactionId")
     suspend fun deleteTransactionById(transactionId: Long)
 
@@ -132,4 +137,39 @@ interface CardPayDao {
 
     @Query("DELETE FROM credit_cards")
     suspend fun clearAllCards()
+
+    // MCC Reference Catalog (Configurable & Updateable)
+    @Query("SELECT * FROM mcc_reference ORDER BY mccCode ASC")
+    fun observeAllMccReferences(): Flow<List<MccReferenceEntity>>
+
+    @Query("SELECT * FROM mcc_reference ORDER BY mccCode ASC")
+    suspend fun getAllMccReferencesOnce(): List<MccReferenceEntity>
+
+    @Query("SELECT COUNT(*) FROM mcc_reference")
+    suspend fun getMccCount(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMccReferences(entries: List<MccReferenceEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMccReference(entry: MccReferenceEntity)
+
+    @Query("DELETE FROM mcc_reference WHERE mccCode = :mccCode")
+    suspend fun deleteMccReference(mccCode: String)
+
+    // Local UPI QR Scan History
+    @Query("SELECT * FROM qr_scan_history ORDER BY scannedAt DESC LIMIT 100")
+    fun observeQrScanHistory(): Flow<List<QrScanHistoryEntity>>
+
+    @Query("SELECT * FROM qr_scan_history ORDER BY scannedAt DESC LIMIT 100")
+    suspend fun getQrScanHistoryOnce(): List<QrScanHistoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertQrScanHistory(entry: QrScanHistoryEntity): Long
+
+    @Query("DELETE FROM qr_scan_history WHERE scanId = :scanId")
+    suspend fun deleteQrScanHistoryById(scanId: Long)
+
+    @Query("DELETE FROM qr_scan_history")
+    suspend fun clearQrScanHistory()
 }

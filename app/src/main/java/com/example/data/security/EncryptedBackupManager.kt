@@ -169,6 +169,7 @@ class EncryptedBackupManager(private val context: Context) {
                 if (c.dueDayOfMonth != null) put("dueDayOfMonth", c.dueDayOfMonth)
                 if (c.dueDayRangeStart != null) put("dueDayRangeStart", c.dueDayRangeStart)
                 if (c.dueDayRangeEnd != null) put("dueDayRangeEnd", c.dueDayRangeEnd)
+                if (!c.benefitProfileJson.isNullOrBlank()) put("benefitProfileJson", c.benefitProfileJson)
                 put("createdAt", c.createdAt)
             })
         }
@@ -233,6 +234,7 @@ class EncryptedBackupManager(private val context: Context) {
                     dueDayOfMonth = if (obj.has("dueDayOfMonth") && !obj.isNull("dueDayOfMonth")) obj.getInt("dueDayOfMonth") else null,
                     dueDayRangeStart = if (obj.has("dueDayRangeStart") && !obj.isNull("dueDayRangeStart")) obj.getInt("dueDayRangeStart") else null,
                     dueDayRangeEnd = if (obj.has("dueDayRangeEnd") && !obj.isNull("dueDayRangeEnd")) obj.getInt("dueDayRangeEnd") else null,
+                    benefitProfileJson = if (obj.has("benefitProfileJson") && !obj.isNull("benefitProfileJson")) obj.getString("benefitProfileJson") else null,
                     createdAt = obj.optLong("createdAt", exportedAt)
                 )
             )

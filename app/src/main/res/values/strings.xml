@@ -35,4 +35,12 @@
 
     <!-- Security Notice -->
     <string name="security_notice">For your safety, CardPay never stores full card numbers, CVV, PIN, OTP, or banking passwords.</string>
+
+    <!-- Merchant QR Scanner & Identification -->
+    <string name="action_scan_merchant_qr">Scan Merchant QR</string>
+    <string name="merchant_qr_scanner_title">Merchant QR Scanner</string>
+    <string name="merchant_details_title">Merchant Identification</string>
+    <string name="mcc_directory_title">MCC Category Directory</string>
+    <string name="qr_advisory_notice">Identification &amp; card advice only. CardPay never initiates UPI payments or opens payment links automatically.</string>
+    <string name="qr_camera_permission_rationale">Camera access lets you scan printed or on-screen Indian UPI merchant QR codes. You can also upload a QR image from your gallery without camera permission.</string>
 </resources>
